@@ -1,72 +1,28 @@
-import {
-    findStoryAutomation
-} from "../automation.service";
-
-import {
-    createEventQueue
-} from "../event.service";
-
-import {
-    publishOutboundJob
-} from "../../../../queues/outbound.queue";
+import { findStoryAutomation } from "../automation.service";
+import { createEventQueue } from "../event.service";
+import { publishOutboundJob } from "../../../../queues/outbound.queue";
 
 export async function processStoryEvents(
     events: any[],
     payload: any
 ) {
+    for (const event of events) {
+        const automation = await findStoryAutomation(
+            event.igUserId,
+            event.storyId,
+            event.message
+        )
+        if (!automation) continue
 
-    for (
-        const event
-        of events
-    ) {
-
-        const automation =
-            await findStoryAutomation(
-
-                event.igUserId,
-
-                event.storyId,
-
-                event.message
-
-            )
-
-        if (
-            !automation
-        ) {
-
-            continue
-
-        }
-
-        const dbEvent =
-            await createEventQueue({
-
-                igUserId:
-                    event.igUserId,
-
-                automationId:
-                    automation.id,
-
-                recipientIgId:
-                    event.senderId,
-
-                message:
-                    event.message,
-
-                dedupeKey:
-                    event.messageId,
-
-                rawPayload:
-                    payload,
-
-                triggerType:
-                    "STORY_REPLY"
-
-            })
-
-        publishOutboundJob(dbEvent.id)
-
+        const dbEvent = await createEventQueue({
+            igUserId: event.igUserId,
+            automationId: automation.id,
+            recipientIgId: event.senderId,
+            message: event.message,
+            dedupeKey: event.dedupeKey,
+            rawPayload: payload,
+            triggerType: "STORY_REPLY"
+        })
+        if (dbEvent) publishOutboundJob(dbEvent.id)
     }
-
 }

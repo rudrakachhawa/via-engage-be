@@ -4,7 +4,12 @@ export const QUEUE_NAME = "outbound-messages";
 export const DLX_NAME = "outbound-messages.dlx";
 export const RETRY_QUEUE = "outbound-messages.retry";
 
-let channel: Channel;
+const RECONNECT_DELAY_MS = 5000;
+
+let channel: Channel | undefined;
+// Runs on every new channel, so a consumer is registered again after a reconnect.
+let onChannelReady: ((ch: Channel) => void | Promise<void>) | undefined;
+let reconnectTimer: NodeJS.Timeout | undefined;
 
 async function setupQueues(ch: Channel) {
     await ch.assertQueue(QUEUE_NAME, {
@@ -23,20 +28,45 @@ async function setupQueues(ch: Channel) {
     await ch.bindQueue(RETRY_QUEUE, DLX_NAME, QUEUE_NAME);
 }
 
-export async function connectRabbitMQ(): Promise<Channel> {
+function scheduleReconnect() {
+    if (reconnectTimer) return;
+    console.warn(`RabbitMQ connection closed, reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
+    reconnectTimer = setTimeout(async () => {
+        reconnectTimer = undefined;
+        try {
+            await connectRabbitMQ();
+        } catch (err) {
+            console.error("RabbitMQ reconnect failed", err);
+            scheduleReconnect();
+        }
+    }, RECONNECT_DELAY_MS);
+}
+
+/**
+ * Connect and set up the queues. `onReady` is remembered and called with each
+ * new channel, including the ones opened by automatic reconnects.
+ */
+export async function connectRabbitMQ(
+    onReady?: (ch: Channel) => void | Promise<void>
+): Promise<Channel> {
+    if (onReady) onChannelReady = onReady;
+
     const connection = await amqp.connect(process.env.RABBITMQ_URL!);
 
     connection.on("error", (err) => console.error("RabbitMQ error", err));
     connection.on("close", () => {
-        console.warn("RabbitMQ connection closed, reconnecting in 5s...");
-        setTimeout(connectRabbitMQ, 5000);
+        channel = undefined;
+        scheduleReconnect();
     });
 
-    channel = await connection.createChannel();
-    await setupQueues(channel);
-    await channel.prefetch(3);
+    const ch = await connection.createChannel();
+    await setupQueues(ch);
+    await ch.prefetch(3);
+    channel = ch;
     console.log("RabbitMQ connected");
-    return channel;
+
+    if (onChannelReady) await onChannelReady(ch);
+    return ch;
 }
 
 export function getChannel(): Channel {

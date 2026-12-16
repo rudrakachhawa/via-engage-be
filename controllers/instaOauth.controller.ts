@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import { tokenExpiresAt } from '../lib/services/instagram/token.service';
 
 const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Response) => {
     try {
@@ -65,15 +66,18 @@ const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Respon
 
         await prisma.instaAccount.upsert({
             where: { userId, igUserId: igUser.user_id },
-            update: igUserData,
-            create: { userId, ...igUserData }
+            // The profile was just fetched, so it counts as synced.
+            update: { ...igUserData, profileSyncedAt: new Date() },
+            create: { userId, ...igUserData, profileSyncedAt: new Date() }
         });
 
         // Upsert InstaOauth
         const oauthData = {
             igUserId: igUser.user_id,
             accessToken: longLived.access_token,
-            expires_in: longLived.expires_in
+            expires_in: longLived.expires_in,
+            // Needed to refresh the token before it expires (lib/services/instagram/token.service.ts).
+            expiresAt: tokenExpiresAt(longLived.expires_in)
         };
         await prisma.instaAccountOauth.upsert({
             where: { userId, igUserId: igUser.user_id },
@@ -95,75 +99,6 @@ const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Respon
         return res.status(status).json({
             message: 'Instagram OAuth exchange failed',
             error: error?.message || error
-        });
-    }
-};
-
-/**
- * Controller to refresh Instagram long-lived access token and return user info.
- * Expects `access_token` in the request body or (as in the above pattern) from auth context or equivalent.
- * 
- * Request body example:
- * {
- *   "access_token": "<long_lived_access_token>"
- * }
- */
-export const refreshInstaToken = async (req: Request, res: Response) => {
-    // Try to get long-lived access token from request body or an authenticated context
-    // Here: expects access_token in the body as sent by frontend/client
-    const longLivedAccessToken =
-        req.body?.access_token ||
-        req.body?.accesstokencode?.access_token ||
-        req.body?.accesstokencode ||
-        (req as any)?.authData?.accesstokencode?.access_token;
-
-    if (!longLivedAccessToken) {
-        return res.status(400).json({
-            message: 'Missing Instagram long-lived access token'
-        });
-    }
-
-    // Construct refresh token URL
-    const refreshTokenUrl =
-        `https://graph.instagram.com/refresh_access_token` +
-        `?grant_type=ig_refresh_token` +
-        `&access_token=${encodeURIComponent(longLivedAccessToken)}`;
-
-    try {
-        // Step 1: Refresh the long-lived access token
-        const refreshResponse = await axios.get(refreshTokenUrl);
-
-        const refreshedAccessToken = refreshResponse.data.access_token;
-
-        // Step 2: Call /me API with refreshed token
-        const meUrl =
-            `https://graph.instagram.com/me?fields=user_id,username,name` +
-            `&access_token=${encodeURIComponent(refreshedAccessToken)}`;
-
-        const meResponse = await axios.get(meUrl);
-
-        // Step 3: Normalize permissions -> scope
-        const updatedResponse: any = {
-            ...refreshResponse.data, // access_token, expires_in
-            scope: refreshResponse.data.permissions,
-            instagram_user_id: meResponse.data.user_id,
-            username: meResponse.data.username,
-            name: meResponse.data.name
-        };
-
-        // Remove original permissions key if it exists
-        if ('permissions' in updatedResponse) {
-            delete updatedResponse.permissions;
-        }
-
-        // Final response
-        return res.status(200).json(updatedResponse);
-
-    } catch (error: unknown) {
-        const status = axios.isAxiosError(error) ? (error.response?.status ?? 500) : 500;
-        return res.status(status).json({
-            message: 'Instagram token refresh failed',
-            error
         });
     }
 };

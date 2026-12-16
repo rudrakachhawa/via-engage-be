@@ -4,7 +4,6 @@ import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import cookieParser from 'cookie-parser';
 import logger from 'morgan';
-import cors from 'cors';
 
 import instaOauthRouter from './routes/instaOauth.route';
 import userRouter from './routes/user.route'
@@ -14,6 +13,7 @@ import indexRouter from './routes/index';
 import metaEventsRouter from './routes/metaEvents.route'
 import testRoutes from './routes/test.routes'
 import { startWorker } from './workers/outbound.worker';
+import { startTokenRefreshJob } from './lib/services/instagram/token.service';
 
 const app = express();
 
@@ -22,18 +22,21 @@ startWorker().catch((err) => {
   console.error("Failed to start worker", err);
   process.exit(1);
 });
-app.use((req, res, next) => {
-  const allowedOrigins = [
-    "http://localhost:3000",
-    "https://via-engage-98n76n77b-rudrakshkachhawa-9620s-projects.vercel.app",
-    "https://via-engage-fe.vercel.app",
-    "https://engage-via-dm.rudrakshkachhawa.workers.dev",
-    "https://ezzzdm.org"
-  ];
+// Instagram tokens last 60 days; this renews them before they expire.
+startTokenRefreshJob();
+// Built once at startup instead of on every request.
+const ALLOWED_ORIGINS = new Set([
+  "http://localhost:3000",
+  "https://via-engage-98n76n77b-rudrakshkachhawa-9620s-projects.vercel.app",
+  "https://via-engage-fe.vercel.app",
+  "https://engage-via-dm.rudrakshkachhawa.workers.dev",
+  "https://ezzzdm.org"
+]);
 
+app.use((req, res, next) => {
   const origin = req.headers.origin;
 
-  if (origin && allowedOrigins.includes(origin)) {
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
     res.header("Access-Control-Allow-Origin", origin);
     res.header("Access-Control-Allow-Credentials", "true");
     res.header(

@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import prisma from "../config/prisma";
+import { unsubscribeInstaAccount } from "../lib/services/instagram/subscription.service";
 
 const socialLogin = async (req: Request, res: Response) => {
     try {
@@ -54,25 +55,40 @@ const removeInstaAccount = async (req: Request, res: Response) => {
         return res.status(400).json({ error: "Instagram account ID is required" });
     }
     try {
-        const { count } = await prisma.automation.deleteMany({
-            where: {
-                userId,
-                igUserId: igAccountId,
-            },
+        // Only the owner may remove an account. All three deletes run in one
+        // transaction so a failure can't leave the account half-removed.
+        const owned = await prisma.instaAccount.findFirst({
+            where: { igUserId: igAccountId, userId },
+            select: { id: true }
         });
+        if (!owned) {
+            return res.status(404).json({ error: "Instagram account not found" });
+        }
 
+        // Stop Meta sending webhooks for this account. This needs the account's
+        // token, so it runs before the token is deleted. Best effort: a failure
+        // must not block removal, and leftover events match no automation.
+        try {
+            await unsubscribeInstaAccount(igAccountId);
+        } catch (err: any) {
+            console.error(
+                `[webhook-sub] unsubscribe on account removal failed for igUserId=${igAccountId}:`,
+                err?.message || err,
+                err?.details ?? ''
+            );
+        }
 
-        await prisma.instaAccount.delete({
-            where: {
-                igUserId: igAccountId
-            }
-        })
-
-        await prisma.instaAccountOauth.delete({
-            where: {
-                igUserId: igAccountId
-            }
-        })
+        const [{ count }] = await prisma.$transaction([
+            prisma.automation.deleteMany({
+                where: { userId, igUserId: igAccountId },
+            }),
+            prisma.instaAccountOauth.deleteMany({
+                where: { igUserId: igAccountId, userId },
+            }),
+            prisma.instaAccount.deleteMany({
+                where: { igUserId: igAccountId, userId },
+            }),
+        ]);
 
         return res.status(200).json({
             success: true,

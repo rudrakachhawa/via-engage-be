@@ -18,44 +18,16 @@ router.get(
     }
 );
 
-router.post(
-
-    "/",
-
-    async (req, res) => {
-
-        try {
-            console.log(JSON.stringify(req.body, null, 2));
-            await processWebhookPayload(
-                req.body
-            )
-
-            return res
-                .status(200)
-                .json({
-
-                    success: true
-
-                })
-
-        }
-
-        catch (err) {
-
-            console.log(err)
-
-            return res
-                .status(500)
-                .json({
-
-                    success: false
-
-                })
-
-        }
-
+router.post("/", async (req: Request, res: Response) => {
+    try {
+        // One line per webhook: pretty-printed JSON multiplied log volume.
+        console.log("Meta webhook", JSON.stringify(req.body));
+        await processWebhookPayload(req.body);
+        return res.status(200).json({ success: true });
+    } catch (err) {
+        console.log(err);
+        return res.status(500).json({ success: false });
     }
-
-)
+});
 
 export default router;

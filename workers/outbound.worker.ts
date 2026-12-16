@@ -1,6 +1,7 @@
 import "dotenv/config";
 import prisma from "../config/prisma";
-import { connectRabbitMQ, getChannel, QUEUE_NAME } from "../queues/outbound.queue";
+import type { Channel } from "amqplib";
+import { connectRabbitMQ, QUEUE_NAME } from "../queues/outbound.queue";
 import {
   canSendMessage,
   incrementMessageCount,
@@ -21,9 +22,11 @@ async function sendAutomationResponseFlow(responseFlow: any[], accessToken: stri
     if (item && typeof item === "object" && !Array.isArray(item)) {
       let messagePayload = { ...item } as Record<string, any>;
       delete messagePayload.type;
-      if (!messagePayload.attachment.payload.buttons.length) {
+      // A button template with no buttons is sent as a plain text message.
+      const templatePayload = messagePayload.attachment?.payload;
+      if (templatePayload && !templatePayload.buttons?.length) {
         messagePayload = {
-          text: messagePayload.attachment.payload.text
+          text: templatePayload.text
         }
       }
       await sendInstagramDM(
@@ -94,10 +97,140 @@ function buildConversationStarterPayload(automation: any, event: any) {
   return { text: automation.messageTemplate };
 }
 
-export async function startWorker() {
-  await connectRabbitMQ();
-  const channel = getChannel();
-  channel.consume(QUEUE_NAME, async (msg) => {
+function hasResponseFlow(automation: { responseFlow: unknown }): automation is { responseFlow: any[] } {
+  return Array.isArray(automation.responseFlow) && automation.responseFlow.length > 0;
+}
+
+/** Readable error text for the event's errorLog, including Meta's error body when present. */
+function describeError(error: any): string {
+  const metaError = error?.response?.data?.error;
+  return metaError ? `${error.toString()} ${JSON.stringify(metaError)}` : String(error);
+}
+
+async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
+  const event = await prisma.metaEvents.findUnique({ where: { id: eventId } });
+  if (!event) return "done";
+
+  try {
+    await prisma.metaEvents.update({
+      where: { id: event.id },
+      data: { status: "PROCESSING" },
+    });
+
+    const rateLimit = await canSendMessage(event.igUserId);
+
+    if (!rateLimit.allowed) {
+      console.log("Rate Limited — requeueing to retry queue");
+      await prisma.metaEvents.update({
+        where: { id: event.id },
+        data: { status: "PENDING" },
+      });
+      return "rate-limited";
+    }
+
+    // Independent lookups, so run them together.
+    const [automation, oauth] = await Promise.all([
+      prisma.automation.findUnique({
+        where: { id: event.automationId },
+        include: { instaAccount: true },
+      }),
+      prisma.instaAccountOauth.findUnique({
+        where: { igUserId: event.igUserId },
+      }),
+    ]);
+
+    if (!automation) throw new Error("Automation missing");
+    if (!oauth) throw new Error("OAuth missing");
+
+    switch (event.triggerType) {
+      case "POSTBACK_MESSAGE": {
+        let sendFollowerMessage = false;
+        if (automation.convertToFollower) {
+          const senderProfileInfo = await getSenderProfileInfo(
+            event.recipientIgId || "",
+            oauth.accessToken
+          );
+          sendFollowerMessage = !senderProfileInfo.is_user_follow_business;
+        }
+
+        if (sendFollowerMessage) {
+          const convertMessage = automation.convertToFollowerMessage as any;
+          const isObject = typeof convertMessage === "object" && convertMessage !== null;
+          const messageText =
+            isObject && "message" in convertMessage
+              ? (convertMessage.message as string)
+              : "Please follow our profile!";
+          const buttons = isObject && Array.isArray(convertMessage.buttons) ? convertMessage.buttons : [];
+
+          await sendInstagramDM(
+            oauth.accessToken,
+            event.recipientIgId,
+            buildFollowerMessagePayload(automation, buttons, messageText)
+          );
+        } else if (hasResponseFlow(automation)) {
+          await sendAutomationResponseFlow(
+            automation.responseFlow,
+            oauth.accessToken,
+            event.recipientIgId
+          );
+        }
+        break;
+      }
+      case "COMMENT": {
+        const commentReplies = (automation.commentReplies as any[]) || [];
+        const replyMessage =
+          commentReplies.length > 0
+            ? commentReplies[Math.floor(Math.random() * commentReplies.length)]
+            : "Check your DM";
+
+        await publicReplyToComment(
+          oauth.accessToken,
+          event.commentId!,
+          replyMessage
+        );
+
+        await privateDMReplyToComment(
+          oauth.accessToken,
+          event.commentId || "",
+          buildConversationStarterPayload(automation, event),
+          event.igUserId
+        );
+        break;
+      }
+      case "DM":
+      case "STORY_REPLY": {
+        if (hasResponseFlow(automation)) {
+          await sendAutomationResponseFlow(
+            automation.responseFlow,
+            oauth.accessToken,
+            event.recipientIgId
+          );
+        }
+        break;
+      }
+    }
+
+    await incrementMessageCount(rateLimit.key);
+
+    await prisma.metaEvents.update({
+      where: { id: event.id },
+      data: { status: "COMPLETED", processedAt: new Date() },
+    });
+    return "done";
+  } catch (error) {
+    // Record the failure, but never let a failed status write hide the original error.
+    await prisma.metaEvents
+      .update({
+        where: { id: event.id },
+        data: { status: "FAILED", errorLog: describeError(error) },
+      })
+      .catch((err) => console.error("Failed to mark event FAILED", event.id, err));
+    throw error;
+  }
+}
+
+function registerConsumer(channel: Channel) {
+  return channel.consume(QUEUE_NAME, async (msg) => {
     if (!msg) return;
 
     let eventId: string;
@@ -110,144 +243,26 @@ export async function startWorker() {
 
     console.log("Job Received", eventId);
 
-    const event = await prisma.metaEvents.findUnique({ where: { id: eventId } });
-
-    if (!event) {
-      channel.ack(msg);
-      return;
-    }
-
+    // Every path acks or nacks: an unsettled message holds one of the
+    // prefetch slots until the connection drops.
     try {
-      await prisma.metaEvents.update({
-        where: { id: event.id },
-        data: { status: "PROCESSING" },
-      });
-
-      const rateLimit = await canSendMessage(event.igUserId);
-
-      if (!rateLimit.allowed) {
-        console.log("Rate Limited — requeueing to retry queue");
-        channel.nack(msg, false, false);
-
-        await prisma.metaEvents.update({
-          where: { id: event.id },
-          data: { status: "PENDING" },
-        });
-        return;
+      const result = await processEvent(eventId);
+      if (result === "rate-limited") {
+        channel.nack(msg, false, false); // dead-lettered to the retry queue
+      } else {
+        channel.ack(msg);
       }
-
-      const automation = await prisma.automation.findUnique({
-        where: { id: event.automationId },
-        include: { instaAccount: true },
-      });
-
-      if (!automation) throw new Error("Automation missing");
-
-      const oauth = await prisma.instaAccountOauth.findUnique({
-        where: { igUserId: event.igUserId },
-      });
-
-      if (!oauth) throw new Error("OAuth missing");
-
-      let response;
-      switch (event.triggerType) {
-        case "POSTBACK_MESSAGE": {
-          if (automation.convertToFollower) {
-            const senderProfileInfo = await getSenderProfileInfo(
-              event.recipientIgId || "",
-              oauth.accessToken
-            );
-            if (!senderProfileInfo.is_user_follow_business) {
-              const convertMessage = automation.convertToFollowerMessage as any;
-              const messageText =
-                typeof convertMessage === "object" && convertMessage !== null && "message" in convertMessage
-                  ? (convertMessage.message as string)
-                  : "Please follow our profile!";
-              const buttons =
-                typeof convertMessage === "object" &&
-                  convertMessage !== null &&
-                  Array.isArray(convertMessage.buttons)
-                  ? convertMessage.buttons
-                  : [];
-              const messagePayload = buildFollowerMessagePayload(automation, buttons, messageText);
-
-              response = await sendInstagramDM(
-                oauth.accessToken,
-                event.recipientIgId,
-                messagePayload
-              );
-              break;
-            } else if (Array.isArray(automation.responseFlow) && automation.responseFlow.length) {
-              await sendAutomationResponseFlow(
-                automation.responseFlow,
-                oauth.accessToken,
-                event.recipientIgId
-              );
-              break;
-            }
-          }
-          if (Array.isArray(automation.responseFlow) && automation.responseFlow.length) {
-            await sendAutomationResponseFlow(
-              automation.responseFlow,
-              oauth.accessToken,
-              event.recipientIgId
-            );
-          }
-          break;
-        }
-        case "COMMENT": {
-          const commentReplies = (automation.commentReplies as any[]) || [];
-          const replyMessage =
-            commentReplies.length > 0
-              ? commentReplies[Math.floor(Math.random() * commentReplies.length)]
-              : "Check your DM";
-
-          await publicReplyToComment(
-            oauth.accessToken,
-            event.commentId!,
-            replyMessage
-          );
-
-          const messagePayload = buildConversationStarterPayload(automation, event);
-
-          response = await privateDMReplyToComment(
-            oauth.accessToken,
-            event.commentId || "",
-            messagePayload,
-            event.igUserId
-          );
-          break;
-        }
-        case "DM":
-        case "STORY_REPLY": {
-          if (Array.isArray(automation.responseFlow) && automation.responseFlow.length) {
-            await sendAutomationResponseFlow(
-              automation.responseFlow,
-              oauth.accessToken,
-              event.recipientIgId
-            );
-          }
-          break;
-        }
-      }
-
-      await incrementMessageCount(rateLimit.key);
-
-      await prisma.metaEvents.update({
-        where: { id: event.id },
-        data: { status: "COMPLETED", processedAt: new Date() },
-      });
-
-      channel.ack(msg);
     } catch (error) {
-      await prisma.metaEvents.update({
-        where: { id: event.id },
-        data: { status: "FAILED", errorLog: (error as any).toString() },
-      });
-
+      console.error("Outbound job failed", eventId, describeError(error));
       channel.nack(msg, false, false);
     }
   });
+}
 
-  console.log("Outbound Worker Started");
+export async function startWorker() {
+  // The consumer is registered again on every reconnect.
+  await connectRabbitMQ(async (channel) => {
+    await registerConsumer(channel);
+    console.log("Outbound Worker Started");
+  });
 }

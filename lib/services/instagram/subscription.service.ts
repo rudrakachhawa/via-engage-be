@@ -54,7 +54,7 @@ async function getAccessToken(igUserId: string): Promise<string> {
     if (oauth.expiresAt && oauth.expiresAt.getTime() <= Date.now()) {
         throw new WebhookSubscriptionError(
             'Instagram access token has expired. Please reconnect your Instagram account.',
-            401,
+            400, // not 401: the frontend signs the user out on any 401
             'INSTA_TOKEN_EXPIRED'
         );
     }
@@ -70,7 +70,7 @@ function toSubscriptionError(err: any, action: 'subscribe' | 'unsubscribe'): Web
         if (igError?.code === 190) {
             return new WebhookSubscriptionError(
                 'Instagram access token is invalid or expired. Please reconnect your Instagram account.',
-                401,
+                400,
                 'INSTA_TOKEN_EXPIRED',
                 igError
             );

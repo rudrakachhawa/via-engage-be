@@ -9,12 +9,75 @@ import {
 // Helper: Ensure id param is always a string
 const getId = (id: string | string[]) => (Array.isArray(id) ? id[0] : id);
 
-// Helper: Field existence/validity checker for activate scenarios
-function hasAllRequiredFields(obj: Record<string, any>, fields: string[]): boolean {
-    return fields.every(field => {
-        const value = obj[field];
-        if (Array.isArray(value)) return value.length > 0;
-        return value !== undefined && value !== null && value !== "";
+// Fields a client may change through PUT /automation/:id.
+const UPDATABLE_FIELDS = [
+    'name', 'description', 'triggerType', 'targetContentId',
+    'targetContentType', 'targetContentUrl', 'targetThumbnailUrl', 'keywords',
+    'commentReplies', 'igUserId', 'conversationStarter', 'convertToFollower', 'convertToFollowerMessage', 'responseFlow'
+];
+
+const REQUIRED_BY_TRIGGER: Record<string, string[]> = {
+    DM: ['igUserId', 'name', 'triggerType', 'keywords'],
+    // The trigger enum value is STORY_REPLY; keying this on 'STORY' let story
+    // automations go live without an account or a story.
+    STORY_REPLY: ['igUserId', 'name', 'triggerType', 'keywords', 'targetContentId'],
+    COMMENT: [
+        'igUserId', 'name', 'triggerType', 'keywords', 'targetContentId',
+        'commentReplies', 'conversationStarter'
+    ]
+};
+// Missing or unknown trigger type: still block activation.
+const REQUIRED_FALLBACK = ['name', 'triggerType', 'keywords'];
+
+function isEmptyValue(value: any): boolean {
+    return (
+        value === undefined ||
+        value === null ||
+        (Array.isArray(value) && value.length === 0) ||
+        (typeof value === "string" && value.trim() === "")
+    );
+}
+
+/**
+ * Fields an automation still lacks before it may go live.
+ * `effective` is the automation as it will be after the change.
+ */
+function findMissingActivationFields(effective: Record<string, any>): string[] {
+    const missing = new Set<string>();
+
+    if (effective.triggerType === 'COMMENT') {
+        const starter = effective.conversationStarter;
+        if (!starter || typeof starter !== 'object' || !starter.buttonText || !starter.message) {
+            missing.add('conversationStarter');
+        }
+    }
+
+    const required = REQUIRED_BY_TRIGGER[effective.triggerType] ?? REQUIRED_FALLBACK;
+    for (const field of required) {
+        if (isEmptyValue(effective[field])) missing.add(field);
+    }
+
+    if (effective.triggerType === 'COMMENT' && effective.convertToFollower) {
+        // convertToFollowerMessage must have a message and buttons
+        const followMessage = effective.convertToFollowerMessage;
+        if (
+            !followMessage ||
+            typeof followMessage !== 'object' ||
+            !followMessage.message ||
+            !Array.isArray(followMessage.buttons) ||
+            followMessage.buttons.length === 0
+        ) {
+            missing.add('convertToFollowerMessage');
+        }
+    }
+
+    return [...missing];
+}
+
+function sendMissingFields(res: Response, missing: string[]) {
+    return res.status(400).json({
+        error: 'Some required fields are missing',
+        missingFields: missing
     });
 }
 
@@ -94,18 +157,11 @@ async function updateAutomation(req: Request, res: Response) {
     try {
         const userId = (req as any).user.id;
         const id = getId(req.params.id);
-        const fields = [
-            'name', 'description', 'triggerType', 'targetContentId',
-            'targetContentType', 'targetContentUrl', 'targetThumbnailUrl', 'keywords',
-            'commentReplies', 'igUserId', 'conversationStarter', 'convertToFollower', 'convertToFollowerMessage', 'responseFlow'
-        ];
-        const {
-            isActive
-        } = req.body;
+        const { isActive } = req.body;
 
         // Only include present fields
         const updateData: any = {};
-        for (const field of fields) {
+        for (const field of UPDATABLE_FIELDS) {
             if (req.body[field] !== undefined) {
                 if ((field === 'keywords' || field === 'commentReplies') && !Array.isArray(req.body[field])) {
                     return res.status(400).json({ error: `${field} must be an array` });
@@ -126,75 +182,12 @@ async function updateAutomation(req: Request, res: Response) {
         // Check for required fields if automation will be active
         const willBeActive = isActive === true || (isActive === undefined && existing.isActive === true);
         if (willBeActive) {
-            // Compute effective values (incoming values overwrite existing)
-            const effective: Record<string, any> = {};
-            for (const field of fields) {
-                effective[field] = req.body[field] !== undefined ? req.body[field] : (existing as any)[field];
-            }
+            // Incoming values overwrite existing ones
+            const effective: Record<string, any> = { ...existing, ...updateData };
 
-            let required: string[] = [];
-            let missing: string[] = [];
-
-            switch (effective.triggerType) {
-                case 'DM':
-                    required = ['igUserId', 'name', 'triggerType', 'keywords'];
-                    break;
-                case 'STORY':
-                    required = ['igUserId', 'name', 'triggerType', 'keywords', 'targetContentId'];
-                    break;
-                case 'COMMENT':
-                    required = [
-                        'igUserId', 'name', 'triggerType', 'keywords', 'targetContentId',
-                        'commentReplies', 'conversationStarter'
-                    ];
-                    // Check conversationStarter.buttonText specifically
-                    if (!effective.conversationStarter || typeof effective.conversationStarter !== 'object' || !effective.conversationStarter.buttonText || !effective.conversationStarter.message) {
-                        missing.push('conversationStarter');
-                    }
-                    break;
-                default:
-                    // fallback, e.g. block activation due to missing/invalid triggerType
-                    required = ['name', 'triggerType', 'keywords'];
-            }
-
-            for (const field of required) {
-                if (
-                    effective[field] === undefined ||
-                    effective[field] === null ||
-                    (Array.isArray(effective[field]) && effective[field].length === 0) ||
-                    (typeof effective[field] === "string" && effective[field].trim() === "")
-                ) {
-                    missing.push(field);
-                }
-            }
-
-            // For 'COMMENT', also check convertToFollower rules
-            if (effective.triggerType === 'COMMENT') {
-                if (effective.convertToFollower) {
-                    // convertToFollowerMessage must have message and buttons
-                    if (
-                        !effective.convertToFollowerMessage ||
-                        typeof effective.convertToFollowerMessage !== 'object' ||
-                        !effective.convertToFollowerMessage.message
-                    ) {
-                        missing.push('convertToFollowerMessage');
-                    }
-                    if (
-                        !effective.convertToFollowerMessage ||
-                        typeof effective.convertToFollowerMessage !== 'object' ||
-                        !Array.isArray(effective.convertToFollowerMessage.buttons) ||
-                        effective.convertToFollowerMessage.buttons.length === 0
-                    ) {
-                        missing.push('convertToFollowerMessage');
-                    }
-                }
-            }
-
+            const missing = findMissingActivationFields(effective);
             if (missing.length > 0) {
-                return res.status(400).json({
-                    error: 'Some required fields are missing',
-                    missingFields: missing
-                });
+                return sendMissingFields(res, missing);
             }
 
             // Make sure Instagram sends webhooks for this account before the
@@ -269,88 +262,15 @@ async function toggleAutomation(req: Request, res: Response) {
 
         const willBeActive = !current.isActive;
         if (willBeActive) {
-            // Replicate/update the same required field logic as in updateAutomation
-            // These are the fields available to an automation object
-            const fields = [
-                'name', 'description', 'triggerType', 'targetContentId',
-                'targetContentType', 'targetContentUrl', 'targetThumbnailUrl', 'keywords',
-                'commentReplies', 'igUserId', 'conversationStarter', 'convertToFollower', 'convertToFollowerMessage'
-            ];
-
-            // Use values from current automation from DB
-            const effective: Record<string, any> = {};
-            for (const field of fields) {
-                effective[field] = (current as any)[field];
-            }
-
-            let required: string[] = [];
-            let missing: string[] = [];
-
-            switch (effective.triggerType) {
-                case 'DM':
-                    required = ['igUserId', 'name', 'triggerType', 'keywords'];
-                    break;
-                case 'STORY':
-                    required = ['igUserId', 'name', 'triggerType', 'keywords', 'targetContentId'];
-                    break;
-                case 'COMMENT':
-                    required = [
-                        'igUserId', 'name', 'triggerType', 'keywords', 'targetContentId',
-                        'commentReplies', 'conversationStarter'
-                    ];
-                    // Check conversationStarter.buttonText specifically
-                    if (!effective.conversationStarter || typeof effective.conversationStarter !== 'object' || !effective.conversationStarter.buttonText || !effective.conversationStarter.message) {
-                        missing.push('conversationStarter');
-                    }
-                    break;
-                default:
-                    required = ['name', 'triggerType', 'keywords'];
-            }
-
-            for (const field of required) {
-                if (
-                    effective[field] === undefined ||
-                    effective[field] === null ||
-                    (Array.isArray(effective[field]) && effective[field].length === 0) ||
-                    (typeof effective[field] === "string" && effective[field].trim() === "")
-                ) {
-                    missing.push(field);
-                }
-            }
-
-            // For 'COMMENT', also check convertToFollower rules
-            if (effective.triggerType === 'COMMENT') {
-                if (effective.convertToFollower) {
-                    // convertToFollowerMessage must have message and buttons
-                    if (
-                        !effective.convertToFollowerMessage ||
-                        typeof effective.convertToFollowerMessage !== 'object' ||
-                        !effective.convertToFollowerMessage.message
-                    ) {
-                        missing.push('convertToFollowerMessage');
-                    }
-                    if (
-                        !effective.convertToFollowerMessage ||
-                        typeof effective.convertToFollowerMessage !== 'object' ||
-                        !Array.isArray(effective.convertToFollowerMessage.buttons) ||
-                        effective.convertToFollowerMessage.buttons.length === 0
-                    ) {
-                        missing.push('convertToFollowerMessage');
-                    }
-                }
-            }
-
+            const missing = findMissingActivationFields(current);
             if (missing.length > 0) {
-                return res.status(400).json({
-                    error: 'Some required fields are missing',
-                    missingFields: missing
-                });
+                return sendMissingFields(res, missing);
             }
 
             // Subscribe before activating, so an "active" automation is never
             // left without webhooks.
-            if (effective.igUserId) {
-                await subscribeInstaAccount(effective.igUserId);
+            if (current.igUserId) {
+                await subscribeInstaAccount(current.igUserId);
             }
         }
 

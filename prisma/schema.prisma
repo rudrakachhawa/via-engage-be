@@ -29,6 +29,9 @@ model InstaAccount {
   userName String
   name     String
   avatar   String
+  // When userName, name and avatar were last refreshed from Instagram.
+  // Instagram profile picture URLs expire, so they are re-fetched regularly.
+  profileSyncedAt DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -75,6 +78,11 @@ model Automation {
   responseFlow Json?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // Webhook lookup: active automations of an account for one trigger type.
+  @@index([igUserId, triggerType, isActive])
+  // Automation list for a user, newest first.
+  @@index([userId, createdAt])
 }
 
 model MetaEvents {
@@ -107,6 +115,9 @@ model MetaEvents {
   processedAt DateTime?
 
   createdAt DateTime @default(now())
+
+  // Event counts per automation and cascading deletes.
+  @@index([automationId])
 }
 
 enum TriggerType {

@@ -1,5 +1,4 @@
 import { Request, Response } from 'express';
-import prisma from '../config/prisma';
 import axios from 'axios';
 
 // type can be STORY or FEED. FEED means both REEL and POST.
@@ -7,64 +6,55 @@ import axios from 'axios';
 export async function getUserMedia(req: Request, res: Response) {
     try {
         const oauth = (req as any).user?.igData?.instaOauth
-        let { type } = req.query as { type?: string };
-        // type is optional filter — STORY or FEED
-        // Default type is FEED
-        if (!type) {
-            type = 'FEED';
+        // type is an optional filter — STORY or FEED. Default type is FEED.
+        const type = ((req.query.type as string | undefined) || 'FEED').toUpperCase();
+
+        // Reject an unknown type before calling Meta.
+        if (type !== 'STORY' && type !== 'FEED') {
+            return res.status(400).json({ error: 'Invalid media type. Allowed: STORY or FEED.' });
         }
 
         // check token not expired
+        // 400, not 401: the frontend signs the user out on any 401, but here
+        // only the Instagram connection expired, not the app session.
         if (oauth.expiresAt && new Date() > oauth.expiresAt) {
-            return res.status(401).json({ error: 'Access token expired' });
+            return res.status(400).json({
+                error: 'Instagram access token has expired. Please reconnect your Instagram account.',
+                code: 'INSTA_TOKEN_EXPIRED'
+            });
         }
 
-        // fetch media from Meta
-        const fields =
-            'id,media_type,media_product_type,thumbnail_url,media_url,permalink,caption,timestamp';
-        const url = `https://graph.instagram.com/me/media?fields=${fields}&access_token=${oauth.accessToken}`;
+        // STORY: only stories (a separate Meta endpoint).
+        // FEED: posts and reels. Only the endpoint that is needed is called.
+        if (type === 'STORY') {
+            return res.status(200).json({ media: await fetchStories(oauth.accessToken) });
+        }
 
-        const response = await axios.get(url);
-        const data = response.data;
+        const { data } = await axios.get('https://graph.instagram.com/me/media', {
+            params: {
+                fields: 'id,media_type,media_product_type,thumbnail_url,media_url,permalink,caption,timestamp',
+                access_token: oauth.accessToken
+            }
+        });
 
         if (data.error) {
             return res.status(400).json({ error: data.error.message });
         }
 
-        // normalize
-        let media = Array.isArray(data.data)
-            ? data.data.map((item: any) => ({
-                id: item.id,
-                type: normalizeType(item.media_type, item.media_product_type),
-                thumbnailUrl: item.thumbnail_url ?? item.media_url ?? null,
-                permalink: item.permalink,
-                caption: item.caption ?? null,
-                timestamp: item.timestamp,
-            }))
+        const media = Array.isArray(data.data)
+            ? data.data
+                .map((item: any) => ({
+                    id: item.id,
+                    type: normalizeType(item.media_type, item.media_product_type),
+                    thumbnailUrl: item.thumbnail_url ?? item.media_url ?? null,
+                    permalink: item.permalink,
+                    caption: item.caption ?? null,
+                    timestamp: item.timestamp,
+                }))
+                .filter((item: { type: string }) => item.type === 'REEL' || item.type === 'POST')
             : [];
 
-        // Handle type: only STORY or FEED
-        // If type = STORY, show only stories (fetched from stories endpoint)
-        // If type = FEED, show both REEL and POST (from main endpoint)
-        let resultMedia: typeof media = [];
-
-        if (type) {
-            if (type.toUpperCase() === 'STORY') {
-                // Only stories
-                const stories = await fetchStories(oauth.accessToken);
-                resultMedia = stories;
-            } else if (type.toUpperCase() === 'FEED') {
-                // Only posts and reels
-                resultMedia = media.filter(
-                    (item: { type: string }) => item.type === 'REEL' || item.type === 'POST'
-                );
-            } else {
-                // Not a recognized type, return error
-                return res.status(400).json({ error: 'Invalid media type. Allowed: STORY or FEED.' });
-            }
-        }
-
-        return res.status(200).json({ media: resultMedia });
+        return res.status(200).json({ media });
     } catch (err) {
         console.error('getUserMedia error:', err);
         return res.status(500).json({ error: 'Internal server error' });
@@ -83,10 +73,12 @@ async function fetchStories(accessToken: string): Promise<
     }>
 > {
     try {
-        const fields = 'id,media_type,media_url,thumbnail_url,permalink,timestamp';
-        const url = `https://graph.instagram.com/me/stories?fields=${fields}&access_token=${accessToken}`;
-        const response = await axios.get(url);
-        const data = response.data;
+        const { data } = await axios.get('https://graph.instagram.com/me/stories', {
+            params: {
+                fields: 'id,media_type,media_url,thumbnail_url,permalink,timestamp',
+                access_token: accessToken
+            }
+        });
 
         if (data.error || !Array.isArray(data.data)) return [];
 
