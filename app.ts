@@ -12,6 +12,8 @@ import automationRouter from './routes/automation.route'
 import indexRouter from './routes/index';
 import metaEventsRouter from './routes/metaEvents.route'
 import testRoutes from './routes/test.routes'
+import billingRouter from './routes/billing.route'
+import adminRouter from './routes/admin.route'
 import { startWorker } from './workers/outbound.worker';
 import { startTokenRefreshJob } from './lib/services/instagram/token.service';
 
@@ -73,6 +75,8 @@ app.use('/media', mediaRouter)
 app.use('/automation', automationRouter)
 app.use('/meta-events', metaEventsRouter)
 app.use('/test', testRoutes)
+app.use('/billing', billingRouter)
+app.use('/admin', adminRouter)
 
 // catch 404 and forward to error handler
 app.use(function (req: Request, res: Response, next: NextFunction) {

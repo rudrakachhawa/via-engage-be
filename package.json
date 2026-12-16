@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "nodemon --watch . --ext ts,js,json --exec tsx ./bin/www.ts",
     "start": "node dist/bin/www.js",
-    "build": "tsc"
+    "build": "tsc",
+    "make-admin": "tsx scripts/make-admin.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
