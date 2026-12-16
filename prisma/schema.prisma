@@ -13,9 +13,14 @@ model User {
   name         String?
   avatar       String?
   firebaseUuid String  @unique
+  role         UserRole @default(USER)
 
   instaAccounts      InstaAccount[]
   instaAccountOauths InstaAccountOauth[]
+  subscription       Subscription?
+  usagePeriods       UsagePeriod[]
+  couponRedemptions  CouponRedemption[]
+  couponsCreated     Coupon[]           @relation("CouponCreatedBy")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -161,4 +166,97 @@ enum EventStatus {
   FAILED
   EXPIRED
   COMPLETED
+  // The user's monthly run quota was used up, so nothing was sent.
+  QUOTA_EXCEEDED
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+// ── Billing ─────────────────────────────────────────────
+// Limits per plan live in code: lib/services/billing/plans.ts.
+
+enum PlanTier {
+  FREE
+  PRO
+  GROWTH
+}
+
+enum SubscriptionSource {
+  MANUAL
+  COUPON
+  RAZORPAY
+}
+
+// A user's paid plan. No row, or currentPeriodEnd in the past, means FREE.
+model Subscription {
+  id               String             @id @default(cuid())
+  userId           String             @unique
+  user             User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan             PlanTier
+  source           SubscriptionSource
+  // null = no end (manual grants only).
+  currentPeriodEnd DateTime?
+  couponRedemptionId String?
+  // Filled once a payment gateway is connected.
+  gatewayCustomerId     String?
+  gatewaySubscriptionId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Completed automation runs per user per billing month.
+model UsagePeriod {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Start of the month in Asia/Kolkata, stored as a UTC instant.
+  periodStart DateTime
+  runs        Int      @default(0)
+  // Runs that were not sent because the quota was used up.
+  blockedRuns Int      @default(0)
+
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, periodStart])
+}
+
+// A code that gives a plan free for some months.
+model Coupon {
+  id              String    @id @default(cuid())
+  // Stored uppercase.
+  code            String    @unique
+  plan            PlanTier
+  durationMonths  Int
+  maxRedemptions  Int
+  redemptionCount Int       @default(0)
+  // Last moment the code can be redeemed; null = no deadline.
+  expiresAt       DateTime?
+  isActive        Boolean   @default(true)
+  note            String?
+  createdById     String?
+  createdBy       User?     @relation("CouponCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  redemptions CouponRedemption[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CouponRedemption {
+  id          String   @id @default(cuid())
+  couponId    String
+  coupon      Coupon   @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan        PlanTier
+  periodStart DateTime
+  periodEnd   DateTime
+  redeemedAt  DateTime @default(now())
+
+  @@unique([couponId, userId])
+  @@index([couponId, redeemedAt])
 }
