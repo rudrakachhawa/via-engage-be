@@ -1,5 +1,10 @@
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
+import {
+    subscribeInstaAccount,
+    unsubscribeIfNoActiveAutomations,
+    WebhookSubscriptionError
+} from '../lib/services/instagram/subscription.service';
 
 // Helper: Ensure id param is always a string
 const getId = (id: string | string[]) => (Array.isArray(id) ? id[0] : id);
@@ -10,6 +15,14 @@ function hasAllRequiredFields(obj: Record<string, any>, fields: string[]): boole
         const value = obj[field];
         if (Array.isArray(value)) return value.length > 0;
         return value !== undefined && value !== null && value !== "";
+    });
+}
+
+// Helper: send a webhook subscription failure back to the client
+function sendSubscriptionError(res: Response, err: WebhookSubscriptionError) {
+    return res.status(err.status).json({
+        error: err.message,
+        code: err.code
     });
 }
 
@@ -183,6 +196,12 @@ async function updateAutomation(req: Request, res: Response) {
                     missingFields: missing
                 });
             }
+
+            // Make sure Instagram sends webhooks for this account before the
+            // automation goes live. Subscribing is idempotent.
+            if (effective.igUserId) {
+                await subscribeInstaAccount(effective.igUserId);
+            }
         }
 
         const automation = await prisma.automation.update({
@@ -190,8 +209,20 @@ async function updateAutomation(req: Request, res: Response) {
             data: updateData,
             include: { _count: { select: { events: true } } }
         });
+
+        // If this automation was active on an account and no longer is
+        // (paused, or moved to another IG account), drop that account's
+        // subscription when nothing else is active on it.
+        if (existing.isActive && existing.igUserId &&
+            (!automation.isActive || automation.igUserId !== existing.igUserId)) {
+            await unsubscribeIfNoActiveAutomations(existing.igUserId);
+        }
+
         return res.status(200).json({ automation });
     } catch (err: any) {
+        if (err instanceof WebhookSubscriptionError) {
+            return sendSubscriptionError(res, err);
+        }
         if (err.code === 'P2025') {
             return res.status(404).json({ error: 'Automation not found' });
         }
@@ -210,6 +241,11 @@ async function deleteAutomation(req: Request, res: Response) {
             return res.status(404).json({ error: 'Automation not found' });
         }
         await prisma.automation.delete({ where: { id, userId } });
+
+        if (existing.isActive) {
+            await unsubscribeIfNoActiveAutomations(existing.igUserId);
+        }
+
         return res.status(200).json({ message: 'Automation deleted' });
     } catch (err: any) {
         if (err.code === 'P2025') {
@@ -310,6 +346,12 @@ async function toggleAutomation(req: Request, res: Response) {
                     missingFields: missing
                 });
             }
+
+            // Subscribe before activating, so an "active" automation is never
+            // left without webhooks.
+            if (effective.igUserId) {
+                await subscribeInstaAccount(effective.igUserId);
+            }
         }
 
         const automation = await prisma.automation.update({
@@ -317,11 +359,18 @@ async function toggleAutomation(req: Request, res: Response) {
             data: { isActive: willBeActive }
         });
 
+        if (!automation.isActive) {
+            await unsubscribeIfNoActiveAutomations(automation.igUserId);
+        }
+
         return res.status(200).json({
             automation,
             message: automation.isActive ? 'Automation resumed' : 'Automation paused'
         });
     } catch (err: any) {
+        if (err instanceof WebhookSubscriptionError) {
+            return sendSubscriptionError(res, err);
+        }
         console.error('toggleAutomation error:', err);
         return res.status(500).json({ error: 'Internal server error' });
     }
