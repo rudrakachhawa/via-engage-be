@@ -23,7 +23,8 @@ export async function processCommentEvents(
             rawPayload: payload,
             triggerType: "COMMENT",
             commentId: event.commentId,
-            mediaId: event.mediaId
+            mediaId: event.mediaId,
+            recipientUsername: event.username
         })
         if (dbEvent) publishOutboundJob(dbEvent.id)
     }

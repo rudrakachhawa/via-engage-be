@@ -30,9 +30,13 @@ export async function getUserMedia(req: Request, res: Response) {
             return res.status(200).json({ media: await fetchStories(oauth.accessToken) });
         }
 
+        // Paged: ?after=<cursor> fetches the next page; nextCursor is null on the last one.
+        const after = typeof req.query.after === 'string' && req.query.after ? req.query.after : undefined;
         const { data } = await axios.get('https://graph.instagram.com/me/media', {
             params: {
                 fields: 'id,media_type,media_product_type,thumbnail_url,media_url,permalink,caption,timestamp',
+                limit: 30,
+                after,
                 access_token: oauth.accessToken
             }
         });
@@ -54,7 +58,8 @@ export async function getUserMedia(req: Request, res: Response) {
                 .filter((item: { type: string }) => item.type === 'REEL' || item.type === 'POST')
             : [];
 
-        return res.status(200).json({ media });
+        const nextCursor = data.paging?.next ? data.paging?.cursors?.after ?? null : null;
+        return res.status(200).json({ media, nextCursor });
     } catch (err) {
         console.error('getUserMedia error:', err);
         return res.status(500).json({ error: 'Internal server error' });

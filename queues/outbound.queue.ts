@@ -30,7 +30,7 @@ async function setupQueues(ch: Channel) {
 
 function scheduleReconnect() {
     if (reconnectTimer) return;
-    console.warn(`RabbitMQ connection closed, reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
+    console.warn(`RabbitMQ unavailable, reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
     reconnectTimer = setTimeout(async () => {
         reconnectTimer = undefined;
         try {
@@ -67,6 +67,20 @@ export async function connectRabbitMQ(
 
     if (onChannelReady) await onChannelReady(ch);
     return ch;
+}
+
+/**
+ * Like connectRabbitMQ, but a failed first connection is retried in the
+ * background instead of thrown, so the API keeps serving while RabbitMQ
+ * (or the dev SSH tunnel) is down. `onReady` runs once it connects.
+ */
+export async function startRabbitMQ(onReady: (ch: Channel) => void | Promise<void>) {
+    try {
+        await connectRabbitMQ(onReady);
+    } catch (err) {
+        console.error("RabbitMQ connect failed:", (err as Error)?.message || err);
+        scheduleReconnect();
+    }
 }
 
 export function getChannel(): Channel {

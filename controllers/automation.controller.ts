@@ -120,7 +120,11 @@ async function getAutomations(req: Request, res: Response) {
                 description: true,
                 triggerType: true,
                 isActive: true,
-                createdAt: true
+                createdAt: true,
+                // The editor warns when two automations on one post share a keyword.
+                igUserId: true,
+                keywords: true,
+                targetContentId: true
             }
         });
         return res.status(200).json({ automations });

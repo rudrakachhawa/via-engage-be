@@ -1,7 +1,7 @@
 import "dotenv/config";
 import prisma from "../config/prisma";
 import type { Channel } from "amqplib";
-import { connectRabbitMQ, QUEUE_NAME } from "../queues/outbound.queue";
+import { startRabbitMQ, QUEUE_NAME } from "../queues/outbound.queue";
 import {
   canSendMessage,
   incrementMessageCount,
@@ -12,11 +12,31 @@ import {
 } from "../lib/services/messaging/comment.service";
 import { sendInstagramDM } from "../lib/services/messaging/messaging.service";
 import { getSenderProfileInfo } from "../lib/services/messaging/instagram.service";
+import {
+  createProfileLoader,
+  payloadHasVariables,
+  personalizePayload,
+  type FollowerProfile,
+} from "../lib/services/messaging/personalize.service";
+import {
+  recordFollowAsk,
+  recordFollowConfirmed,
+} from "../lib/services/instagram/follower-gain.service";
+
+/** Follower-gain tracking is a statistic: it must never stop a message from being sent. */
+function track(label: string, work: Promise<unknown>) {
+  return work.catch((err) => console.error(`Follower gain tracking failed (${label})`, err));
+}
 
 /**
  * Send a sequence of messages using Instagram DM API for the automation response flow.
  */
-async function sendAutomationResponseFlow(responseFlow: any[], accessToken: string, recipientIgId: string) {
+async function sendAutomationResponseFlow(
+  responseFlow: any[],
+  accessToken: string,
+  recipientIgId: string,
+  profile: FollowerProfile | null
+) {
   for (const item of responseFlow) {
     // Ensure item is a plain object
     if (item && typeof item === "object" && !Array.isArray(item)) {
@@ -32,7 +52,7 @@ async function sendAutomationResponseFlow(responseFlow: any[], accessToken: stri
       await sendInstagramDM(
         accessToken,
         recipientIgId,
-        messagePayload
+        personalizePayload(messagePayload, profile)
       );
     }
   }
@@ -142,15 +162,38 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
     if (!automation) throw new Error("Automation missing");
     if (!oauth) throw new Error("OAuth missing");
 
+    // {first_name} / {username}: the follower's profile is looked up once, and
+    // only when a message about to be sent uses one of them.
+    const loadProfile = createProfileLoader(
+      event.recipientIgId,
+      oauth.accessToken,
+      event.recipientUsername
+    );
+    let profile: FollowerProfile | null = null;
+    const profileFor = async (payload: unknown) => {
+      if (!profile && payloadHasVariables(payload)) profile = await loadProfile();
+      return profile;
+    };
+
     switch (event.triggerType) {
       case "POSTBACK_MESSAGE": {
         let sendFollowerMessage = false;
         if (automation.convertToFollower) {
+          // The follow check must succeed, so this lookup is not the lenient loader.
           const senderProfileInfo = await getSenderProfileInfo(
             event.recipientIgId || "",
             oauth.accessToken
           );
+          profile = {
+            ...senderProfileInfo,
+            username: senderProfileInfo?.username || event.recipientUsername || null,
+          };
           sendFollowerMessage = !senderProfileInfo.is_user_follow_business;
+
+          // Gains are counted only for people the follow-gate asked first.
+          if (!sendFollowerMessage) {
+            await track("confirm", recordFollowConfirmed(event.igUserId, event.recipientIgId));
+          }
         }
 
         if (sendFollowerMessage) {
@@ -162,16 +205,19 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
               : "Please follow our profile!";
           const buttons = isObject && Array.isArray(convertMessage.buttons) ? convertMessage.buttons : [];
 
+          const followerPayload = buildFollowerMessagePayload(automation, buttons, messageText);
           await sendInstagramDM(
             oauth.accessToken,
             event.recipientIgId,
-            buildFollowerMessagePayload(automation, buttons, messageText)
+            personalizePayload(followerPayload, await profileFor(followerPayload))
           );
+          await track("ask", recordFollowAsk(event.igUserId, event.recipientIgId, automation.id));
         } else if (hasResponseFlow(automation)) {
           await sendAutomationResponseFlow(
             automation.responseFlow,
             oauth.accessToken,
-            event.recipientIgId
+            event.recipientIgId,
+            await profileFor(automation.responseFlow)
           );
         }
         break;
@@ -183,16 +229,22 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
             ? commentReplies[Math.floor(Math.random() * commentReplies.length)]
             : "Check your DM";
 
+        // A public reply only knows the commenter's username, from the webhook,
+        // so it never waits on a profile lookup.
         await publicReplyToComment(
           oauth.accessToken,
           event.commentId!,
-          replyMessage
+          personalizePayload(
+            { text: String(replyMessage) },
+            { username: event.recipientUsername }
+          ).text
         );
 
+        const starterPayload = buildConversationStarterPayload(automation, event);
         await privateDMReplyToComment(
           oauth.accessToken,
           event.commentId || "",
-          buildConversationStarterPayload(automation, event),
+          personalizePayload(starterPayload, await profileFor(starterPayload)),
           event.igUserId
         );
         break;
@@ -203,7 +255,8 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
           await sendAutomationResponseFlow(
             automation.responseFlow,
             oauth.accessToken,
-            event.recipientIgId
+            event.recipientIgId,
+            await profileFor(automation.responseFlow)
           );
         }
         break;
@@ -260,8 +313,9 @@ function registerConsumer(channel: Channel) {
 }
 
 export async function startWorker() {
-  // The consumer is registered again on every reconnect.
-  await connectRabbitMQ(async (channel) => {
+  // The consumer is registered again on every reconnect, and a first
+  // connection that fails is retried rather than crashing the server.
+  await startRabbitMQ(async (channel) => {
     await registerConsumer(channel);
     console.log("Outbound Worker Started");
   });

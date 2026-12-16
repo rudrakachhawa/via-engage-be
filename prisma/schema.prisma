@@ -35,8 +35,26 @@ model InstaAccount {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  automations Automation[]
-  events      MetaEvents[]
+  automations   Automation[]
+  events        MetaEvents[]
+  followerGains FollowerGain[]
+}
+
+// People the follow-gate ("Ask them to follow first") asked to follow an
+// account. followedAt is set when they later confirm and Instagram reports
+// that they follow: that person is a follower gained through the tool.
+// One row per person per account, so nobody is counted twice.
+model FollowerGain {
+  id            String       @id @default(cuid())
+  igUserId      String
+  instaAccount  InstaAccount @relation(fields: [igUserId], references: [igUserId], onDelete: Cascade)
+  followerIgId  String
+  automationId  String?
+  askedAt       DateTime     @default(now())
+  followedAt    DateTime?
+
+  @@unique([igUserId, followerIgId])
+  @@index([igUserId, followedAt])
 }
 
 model InstaAccountOauth {

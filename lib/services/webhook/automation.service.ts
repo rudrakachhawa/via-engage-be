@@ -3,6 +3,12 @@ import prisma from "../../../config/prisma"
 // Matching needs only these two columns; the handlers use only `id`.
 const MATCH_SELECT = { id: true, keywords: true } as const
 
+/**
+ * targetContentId of a story automation that answers replies to any of the
+ * account's stories, so it keeps working after a story expires.
+ */
+export const ANY_STORY = "ANY_STORY"
+
 function normalize(
     text: string
 ): string {
@@ -52,12 +58,16 @@ export async function findStoryAutomation(
         where: {
             igUserId,
             triggerType: "STORY_REPLY",
-            targetContentId: storyId,
+            targetContentId: { in: [storyId, ANY_STORY] },
             isActive: true
         },
-        select: MATCH_SELECT
+        select: { ...MATCH_SELECT, targetContentId: true }
     })
-    return findKeywordMatch(automations, message)
+    // An automation for this exact story wins over an any-story one.
+    return (
+        findKeywordMatch(automations.filter((a) => a.targetContentId === storyId), message) ??
+        findKeywordMatch(automations, message)
+    )
 }
 
 export async function findCommentAutomation(

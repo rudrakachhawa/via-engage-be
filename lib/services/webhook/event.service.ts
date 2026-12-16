@@ -19,6 +19,8 @@ export async function createEventQueue(
         triggerType: 'DM' | 'STORY_REPLY' | 'COMMENT' | 'POSTBACK_MESSAGE'
         commentId?: string
         mediaId?: string
+        /** From the webhook when Meta sends it (comments); fills {username} if the profile lookup fails. */
+        recipientUsername?: string
     }
 ) {
     console.log("Meta event", {
@@ -43,7 +45,8 @@ export async function createEventQueue(
                 dedupeKey: data.dedupeKey,
                 expiresAt: new Date(Date.now() + EVENT_TTL_MS),
                 commentId: data.commentId,
-                mediaId: data.mediaId
+                mediaId: data.mediaId,
+                recipientUsername: data.recipientUsername
             }
         })
     } catch (err) {

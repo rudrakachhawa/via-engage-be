@@ -3,6 +3,7 @@ import verifyFirebaseToken from "../middlewares/user.middleware";
 import { removeInstaAccount } from "../controllers/user.controller";
 import { syncInstaProfiles } from "../lib/services/instagram/profile.service";
 import { refreshDueInstaTokens } from "../lib/services/instagram/token.service";
+import { getAccountMetrics } from "../lib/services/instagram/metrics.service";
 
 const router = express.Router();
 
@@ -32,6 +33,24 @@ router.post(
             success: true,
             user: { ...user, instaAccounts },
         });
+    }
+);
+
+// Per connected Instagram account: how often its automations ran and the
+// followers they gained, in total and per automation.
+router.get(
+    "/metrics",
+    verifyFirebaseToken,
+    async (req: Request, res: Response) => {
+        try {
+            const user = (req as any).user;
+            const accounts: { igUserId: string }[] = user.instaAccounts ?? [];
+            const metrics = await getAccountMetrics(user.id, accounts.map((account) => account.igUserId));
+            return res.json({ accounts: metrics });
+        } catch (err) {
+            console.error("metrics error:", err);
+            return res.status(500).json({ error: "Internal server error" });
+        }
     }
 );
 
