@@ -5,6 +5,11 @@ import {
     unsubscribeIfNoActiveAutomations,
     WebhookSubscriptionError
 } from '../lib/services/instagram/subscription.service';
+import { BillingError, sendBillingError } from '../lib/services/billing/errors';
+import {
+    assertCanActivateAutomation,
+    assertCanUseConvertToFollower
+} from '../lib/services/billing/limits.service';
 
 // Helper: Ensure id param is always a string
 const getId = (id: string | string[]) => (Array.isArray(id) ? id[0] : id);
@@ -183,6 +188,11 @@ async function updateAutomation(req: Request, res: Response) {
             return res.status(404).json({ error: 'Automation not found' });
         }
 
+        // Turning on the follow-gate needs a plan that has it, even on a draft.
+        if (updateData.convertToFollower === true && !existing.convertToFollower) {
+            await assertCanUseConvertToFollower(userId);
+        }
+
         // Check for required fields if automation will be active
         const willBeActive = isActive === true || (isActive === undefined && existing.isActive === true);
         if (willBeActive) {
@@ -192,6 +202,12 @@ async function updateAutomation(req: Request, res: Response) {
             const missing = findMissingActivationFields(effective);
             if (missing.length > 0) {
                 return sendMissingFields(res, missing);
+            }
+
+            // Plan limits are checked when an automation goes live. One that
+            // is already live keeps running if the plan later shrinks.
+            if (!existing.isActive) {
+                await assertCanActivateAutomation(userId, id, effective);
             }
 
             // Make sure Instagram sends webhooks for this account before the
@@ -219,6 +235,9 @@ async function updateAutomation(req: Request, res: Response) {
     } catch (err: any) {
         if (err instanceof WebhookSubscriptionError) {
             return sendSubscriptionError(res, err);
+        }
+        if (err instanceof BillingError) {
+            return sendBillingError(res, err);
         }
         if (err.code === 'P2025') {
             return res.status(404).json({ error: 'Automation not found' });
@@ -271,6 +290,8 @@ async function toggleAutomation(req: Request, res: Response) {
                 return sendMissingFields(res, missing);
             }
 
+            await assertCanActivateAutomation(userId, id, current);
+
             // Subscribe before activating, so an "active" automation is never
             // left without webhooks.
             if (current.igUserId) {
@@ -294,6 +315,9 @@ async function toggleAutomation(req: Request, res: Response) {
     } catch (err: any) {
         if (err instanceof WebhookSubscriptionError) {
             return sendSubscriptionError(res, err);
+        }
+        if (err instanceof BillingError) {
+            return sendBillingError(res, err);
         }
         console.error('toggleAutomation error:', err);
         return res.status(500).json({ error: 'Internal server error' });

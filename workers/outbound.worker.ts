@@ -22,6 +22,14 @@ import {
   recordFollowAsk,
   recordFollowConfirmed,
 } from "../lib/services/instagram/follower-gain.service";
+import { getUserPlan } from "../lib/services/billing/plans";
+import {
+  recordBlockedRun,
+  releaseRun,
+  reserveRun,
+  type RunReservation,
+} from "../lib/services/billing/usage.service";
+import { withBranding } from "../lib/services/billing/branding";
 
 /** Follower-gain tracking is a statistic: it must never stop a message from being sent. */
 function track(label: string, work: Promise<unknown>) {
@@ -127,9 +135,22 @@ function describeError(error: any): string {
   return metaError ? `${error.toString()} ${JSON.stringify(metaError)}` : String(error);
 }
 
+/**
+ * Events that start an automation run and count toward the monthly quota.
+ * POSTBACK_MESSAGE events (button taps, "I'm following") continue a run that
+ * was already counted, so they are neither counted nor blocked: a run that
+ * started always finishes.
+ */
+function startsRun(triggerType: string) {
+  return triggerType !== "POSTBACK_MESSAGE";
+}
+
 async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
   const event = await prisma.metaEvents.findUnique({ where: { id: eventId } });
   if (!event) return "done";
+
+  // Set once a run slot is taken; given back if the run doesn't complete.
+  let reservation: RunReservation | null = null;
 
   try {
     await prisma.metaEvents.update({
@@ -162,6 +183,31 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
     if (!automation) throw new Error("Automation missing");
     if (!oauth) throw new Error("OAuth missing");
 
+    // The account owner's plan decides the quota and the features used below.
+    const ownerId = automation.userId ?? automation.instaAccount?.userId ?? null;
+    const plan = await getUserPlan(ownerId);
+
+    if (ownerId && startsRun(event.triggerType)) {
+      const reserved = await reserveRun(ownerId, plan);
+      if (!reserved.allowed) {
+        console.log(`Run quota used up, not sending. userId=${ownerId} eventId=${event.id}`);
+        await recordBlockedRun(ownerId, reserved.periodStart);
+        await prisma.metaEvents.update({
+          where: { id: event.id },
+          data: {
+            status: "QUOTA_EXCEEDED",
+            errorLog: `Monthly run limit of the ${plan.plan} plan reached`,
+            processedAt: new Date(),
+          },
+        });
+        return "done";
+      }
+      reservation = reserved;
+    }
+
+    // FREE plans add a "Sent via ezzzDM" line to the first DM of a run.
+    const brand = <T,>(payload: T): T => (plan.limits.branding ? withBranding(payload) : payload);
+
     // {first_name} / {username}: the follower's profile is looked up once, and
     // only when a message about to be sent uses one of them.
     const loadProfile = createProfileLoader(
@@ -178,7 +224,9 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
     switch (event.triggerType) {
       case "POSTBACK_MESSAGE": {
         let sendFollowerMessage = false;
-        if (automation.convertToFollower) {
+        // The follow-gate is a paid feature: when the plan has lapsed, the
+        // automation's response flow is sent instead.
+        if (automation.convertToFollower && plan.limits.convertToFollower) {
           // The follow check must succeed, so this lookup is not the lenient loader.
           const senderProfileInfo = await getSenderProfileInfo(
             event.recipientIgId || "",
@@ -240,7 +288,7 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
           ).text
         );
 
-        const starterPayload = buildConversationStarterPayload(automation, event);
+        const starterPayload = brand(buildConversationStarterPayload(automation, event));
         await privateDMReplyToComment(
           oauth.accessToken,
           event.commentId || "",
@@ -252,8 +300,9 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
       case "DM":
       case "STORY_REPLY": {
         if (hasResponseFlow(automation)) {
+          const [first, ...rest] = automation.responseFlow;
           await sendAutomationResponseFlow(
-            automation.responseFlow,
+            [brand(first), ...rest],
             oauth.accessToken,
             event.recipientIgId,
             await profileFor(automation.responseFlow)
@@ -271,6 +320,12 @@ async function processEvent(eventId: string): Promise<"done" | "rate-limited"> {
     });
     return "done";
   } catch (error) {
+    // Only completed runs count: give back the slot this one took.
+    if (reservation?.allowed) {
+      await releaseRun(reservation.userId, reservation.periodStart).catch((err) =>
+        console.error("Failed to release run", event.id, err)
+      );
+    }
     // Record the failure, but never let a failed status write hide the original error.
     await prisma.metaEvents
       .update({

@@ -2,6 +2,8 @@ import axios from 'axios';
 import { Request, Response } from 'express';
 import prisma from '../config/prisma';
 import { tokenExpiresAt } from '../lib/services/instagram/token.service';
+import { BillingError, sendBillingError } from '../lib/services/billing/errors';
+import { assertCanConnectInstaAccount } from '../lib/services/billing/limits.service';
 
 const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Response) => {
     try {
@@ -56,6 +58,9 @@ const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Respon
             return res.status(401).json({ message: 'User not authenticated' });
         }
 
+        // Plan limit on connected accounts. Reconnecting an existing account is fine.
+        await assertCanConnectInstaAccount(userId, String(igUser.user_id));
+
         const igUserData = {
             igUserId: igUser.user_id,
             scope,
@@ -95,6 +100,9 @@ const exchangeInstaOauthCode = async (req: Request & { user?: any }, res: Respon
         });
 
     } catch (error: any) {
+        if (error instanceof BillingError) {
+            return sendBillingError(res, error);
+        }
         const status = axios.isAxiosError(error) ? (error.response?.status ?? 500) : 500;
         return res.status(status).json({
             message: 'Instagram OAuth exchange failed',
