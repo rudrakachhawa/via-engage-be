@@ -30,6 +30,8 @@ import {
   type RunReservation,
 } from "../lib/services/billing/usage.service";
 import { withBranding } from "../lib/services/billing/branding";
+import { describeError } from "../lib/services/instagram/meta-error";
+import { registerPublishConsumer } from "./publish.worker";
 
 /** Follower-gain tracking is a statistic: it must never stop a message from being sent. */
 function track(label: string, work: Promise<unknown>) {
@@ -127,12 +129,6 @@ function buildConversationStarterPayload(automation: any, event: any) {
 
 function hasResponseFlow(automation: { responseFlow: unknown }): automation is { responseFlow: any[] } {
   return Array.isArray(automation.responseFlow) && automation.responseFlow.length > 0;
-}
-
-/** Readable error text for the event's errorLog, including Meta's error body when present. */
-function describeError(error: any): string {
-  const metaError = error?.response?.data?.error;
-  return metaError ? `${error.toString()} ${JSON.stringify(metaError)}` : String(error);
 }
 
 /**
@@ -368,10 +364,12 @@ function registerConsumer(channel: Channel) {
 }
 
 export async function startWorker() {
-  // The consumer is registered again on every reconnect, and a first
+  // The consumers are registered again on every reconnect, and a first
   // connection that fails is retried rather than crashing the server.
   await startRabbitMQ(async (channel) => {
     await registerConsumer(channel);
     console.log("Outbound Worker Started");
+    await registerPublishConsumer(channel);
+    console.log("Publish Worker Started");
   });
 }

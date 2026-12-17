@@ -77,3 +77,6 @@ jest-output.json
 
 /generated/prisma
 googleServiceAccountKey.json
+
+# Uploaded post media (MEDIA_DIR)
+media/

@@ -14,8 +14,10 @@ import metaEventsRouter from './routes/metaEvents.route'
 import testRoutes from './routes/test.routes'
 import billingRouter from './routes/billing.route'
 import adminRouter from './routes/admin.route'
+import postRouter from './routes/post.route'
 import { startWorker } from './workers/outbound.worker';
 import { startTokenRefreshJob } from './lib/services/instagram/token.service';
+import { MEDIA_DIR, startMediaSweepJob } from './lib/services/publishing/media-storage';
 
 const app = express();
 
@@ -26,6 +28,8 @@ startWorker().catch((err) => {
 });
 // Instagram tokens last 60 days; this renews them before they expire.
 startTokenRefreshJob();
+// Deletes post media that no post needs any more.
+startMediaSweepJob();
 // Built once at startup instead of on every request.
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3000",
@@ -67,6 +71,8 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
+// Post media, public: Instagram downloads it from here to publish a post.
+app.use('/uploads', express.static(MEDIA_DIR, { maxAge: '1h', index: false, dotfiles: 'deny' }));
 
 app.use('/', indexRouter);
 app.use('/insta-oauth', instaOauthRouter);
@@ -77,6 +83,7 @@ app.use('/meta-events', metaEventsRouter)
 app.use('/test', testRoutes)
 app.use('/billing', billingRouter)
 app.use('/admin', adminRouter)
+app.use('/posts', postRouter)
 
 // catch 404 and forward to error handler
 app.use(function (req: Request, res: Response, next: NextFunction) {

@@ -3,6 +3,9 @@ import amqp, { Channel } from "amqplib";
 export const QUEUE_NAME = "outbound-messages";
 export const DLX_NAME = "outbound-messages.dlx";
 export const RETRY_QUEUE = "outbound-messages.retry";
+// Posts to publish to Instagram. No retry queue: a failed post is marked
+// FAILED and the user retries it from the app.
+export const PUBLISH_QUEUE = "publish-jobs";
 
 const RECONNECT_DELAY_MS = 5000;
 
@@ -26,6 +29,7 @@ async function setupQueues(ch: Channel) {
         },
     });
     await ch.bindQueue(RETRY_QUEUE, DLX_NAME, QUEUE_NAME);
+    await ch.assertQueue(PUBLISH_QUEUE, { durable: true });
 }
 
 function scheduleReconnect() {
@@ -92,6 +96,14 @@ export function publishOutboundJob(eventId: string) {
     getChannel().sendToQueue(
         QUEUE_NAME,
         Buffer.from(JSON.stringify({ eventId })),
+        { persistent: true, contentType: "application/json" }
+    );
+}
+
+export function publishPostJob(postId: string) {
+    getChannel().sendToQueue(
+        PUBLISH_QUEUE,
+        Buffer.from(JSON.stringify({ postId })),
         { persistent: true, contentType: "application/json" }
     );
 }

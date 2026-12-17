@@ -80,14 +80,21 @@ export type Usage = {
     hardCap: number | null;
     periodStart: Date;
     periodEnd: Date;
+    /** Posts published (or in progress) this month, and the plan's limit; null = unlimited. */
+    posts: { used: number; limit: number | null };
 };
 
 export async function getUsage(userId: string, plan?: UserPlan): Promise<Usage> {
     const userPlan = plan ?? (await getUserPlan(userId));
     const periodStart = periodStartFor();
-    const row = await prisma.usagePeriod.findUnique({
-        where: { userId_periodStart: { userId, periodStart } },
-    });
+    const [row, postsUsed] = await Promise.all([
+        prisma.usagePeriod.findUnique({
+            where: { userId_periodStart: { userId, periodStart } },
+        }),
+        prisma.post.count({
+            where: { userId, createdAt: { gte: periodStart }, status: { not: "FAILED" } },
+        }),
+    ]);
     return {
         runs: row?.runs ?? 0,
         blockedRuns: row?.blockedRuns ?? 0,
@@ -95,5 +102,6 @@ export async function getUsage(userId: string, plan?: UserPlan): Promise<Usage> 
         hardCap: hardCap(userPlan.plan),
         periodStart,
         periodEnd: nextPeriodStart(),
+        posts: { used: postsUsed, limit: userPlan.limits.postsPerMonth },
     };
 }

@@ -10,6 +10,8 @@ export type PlanLimits = {
     activeAutomations: number | null;
     /** "Ask them to follow first" (Automation.convertToFollower). */
     convertToFollower: boolean;
+    /** Posts published to Instagram from ezzzDM per month; null = unlimited. */
+    postsPerMonth: number | null;
     /** Add a "Sent via ezzzDM" line to the first DM of a run. */
     branding: boolean;
     /** Price in INR per month, for display. */
@@ -18,6 +20,7 @@ export type PlanLimits = {
 
 export const PLANS: Record<PlanTier, PlanLimits> = {
     FREE: {
+        postsPerMonth: 15,
         runsPerMonth: 1000,
         igAccounts: 1,
         activeAutomations: 3,
@@ -26,6 +29,7 @@ export const PLANS: Record<PlanTier, PlanLimits> = {
         priceInr: 0,
     },
     PRO: {
+        postsPerMonth: 150,
         runsPerMonth: 25000,
         igAccounts: 1,
         activeAutomations: null,
@@ -34,6 +38,7 @@ export const PLANS: Record<PlanTier, PlanLimits> = {
         priceInr: 199,
     },
     GROWTH: {
+        postsPerMonth: null,
         runsPerMonth: null,
         igAccounts: 3,
         activeAutomations: null,

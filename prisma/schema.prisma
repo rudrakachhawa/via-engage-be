@@ -43,6 +43,7 @@ model InstaAccount {
   automations   Automation[]
   events        MetaEvents[]
   followerGains FollowerGain[]
+  posts         Post[]
 }
 
 // People the follow-gate ("Ask them to follow first") asked to follow an
@@ -141,6 +142,55 @@ model MetaEvents {
 
   // Event counts per automation and cascading deletes.
   @@index([automationId])
+}
+
+// A post published to Instagram from ezzzDM (Content Publishing API).
+// Media files live in MEDIA_DIR on the server, served at /uploads/<file> so
+// Instagram can download them; they are deleted once the post is published.
+model Post {
+  id           String       @id @default(cuid())
+  userId       String
+  igUserId     String
+  instaAccount InstaAccount @relation(fields: [igUserId], references: [igUserId], onDelete: Cascade)
+
+  type        PostType
+  caption     String?
+  // [{ kind: "IMAGE" | "VIDEO", file: "<name>.jpg" }], in carousel order.
+  items       Json
+  // Small JPEG made by the browser for the post list. Kept after publishing,
+  // when the media files are deleted.
+  thumbnailFile String?
+  // Reels only: also show the reel in the profile's feed grid.
+  shareToFeed Boolean    @default(true)
+
+  status      PostStatus @default(PENDING)
+  // Instagram container being published, so a retried job reuses it.
+  containerId String?
+  igMediaId   String?
+  permalink   String?
+  errorLog    String?
+  // Not used yet: for scheduled posts later.
+  scheduledFor DateTime?
+  publishedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Post list and monthly post count of a user.
+  @@index([userId, createdAt])
+}
+
+enum PostType {
+  IMAGE
+  CAROUSEL
+  REEL
+}
+
+enum PostStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
 }
 
 enum TriggerType {

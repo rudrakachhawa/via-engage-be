@@ -1,6 +1,7 @@
 import prisma from "../../../config/prisma";
 import { planLimitError } from "./errors";
 import { getUserPlan } from "./plans";
+import { periodStartFor } from "./usage.service";
 
 /**
  * Throws PLAN_LIMIT when the user's plan doesn't allow this automation to go
@@ -67,6 +68,31 @@ export async function assertCanConnectInstaAccount(userId: string, igUserId: str
             "igAccounts",
             `Your ${plan} plan allows ${limits.igAccounts} Instagram account${limits.igAccounts === 1 ? "" : "s"}.`,
             { plan, limit: limits.igAccounts }
+        );
+    }
+}
+
+/**
+ * Posts that count toward the monthly post quota: every post created this
+ * billing month except failed ones.
+ */
+export function countPostsThisPeriod(userId: string) {
+    return prisma.post.count({
+        where: { userId, createdAt: { gte: periodStartFor() }, status: { not: "FAILED" } },
+    });
+}
+
+/** Throws PLAN_LIMIT when the user has used up this month's posts. */
+export async function assertCanPublishPost(userId: string) {
+    const { plan, limits } = await getUserPlan(userId);
+    if (limits.postsPerMonth === null) return;
+
+    const used = await countPostsThisPeriod(userId);
+    if (used >= limits.postsPerMonth) {
+        throw planLimitError(
+            "postsPerMonth",
+            `Your ${plan} plan allows ${limits.postsPerMonth} posts a month. Upgrade to post more.`,
+            { plan, limit: limits.postsPerMonth }
         );
     }
 }
