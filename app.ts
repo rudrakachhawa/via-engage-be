@@ -18,6 +18,7 @@ import postRouter from './routes/post.route'
 import { startWorker } from './workers/outbound.worker';
 import { startTokenRefreshJob } from './lib/services/instagram/token.service';
 import { MEDIA_DIR, startMediaSweepJob } from './lib/services/publishing/media-storage';
+import { startPostSchedulerJob } from './lib/services/publishing/scheduler.service';
 
 const app = express();
 
@@ -30,6 +31,8 @@ startWorker().catch((err) => {
 startTokenRefreshJob();
 // Deletes post media that no post needs any more.
 startMediaSweepJob();
+// Queues scheduled posts when they are due.
+startPostSchedulerJob();
 // Built once at startup instead of on every request.
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3000",

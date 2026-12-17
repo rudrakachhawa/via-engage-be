@@ -73,7 +73,7 @@ export function itemsOf(items: unknown): PostItem[] {
 /**
  * Delete media no post still needs: files of failed posts older than
  * KEEP_FAILED_MS, and files no post refers to that are older than
- * KEEP_ORPHAN_MS. Files of pending and processing posts and all thumbnails
+ * KEEP_ORPHAN_MS. Files of scheduled, pending and processing posts and all thumbnails
  * are kept.
  */
 export async function sweepMedia(): Promise<void> {
@@ -92,6 +92,7 @@ export async function sweepMedia(): Promise<void> {
     for (const post of posts) {
         if (post.thumbnailFile) keep.add(post.thumbnailFile);
         const keepItems =
+            post.status === "SCHEDULED" ||
             post.status === "PENDING" ||
             post.status === "PROCESSING" ||
             (post.status === "FAILED" && post.updatedAt.getTime() > failedCutoff);

@@ -96,3 +96,54 @@ export async function assertCanPublishPost(userId: string) {
         );
     }
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// A few minutes of slack for the time between picking a time and sending it.
+const SCHEDULE_GRACE_MS = 5 * 60 * 1000;
+/** No plan schedules further ahead than this. */
+export const MAX_SCHEDULE_DAYS = 7;
+
+/**
+ * Throws PLAN_LIMIT when the user's plan doesn't allow scheduling this post:
+ * no scheduling on the plan, a time further ahead than the plan allows, or
+ * too many scheduled posts waiting. `postId` is the post being rescheduled,
+ * which doesn't count against the waiting limit.
+ */
+export async function assertCanSchedulePost(userId: string, scheduledFor: Date, postId?: string) {
+    const { plan, limits } = await getUserPlan(userId);
+
+    if (limits.scheduleDaysAhead <= 0) {
+        throw planLimitError("scheduling", "Scheduling posts is available on paid plans.", { plan });
+    }
+    if (scheduledFor.getTime() > Date.now() + limits.scheduleDaysAhead * DAY_MS + SCHEDULE_GRACE_MS) {
+        throw planLimitError(
+            "scheduleDaysAhead",
+            `Your ${plan} plan schedules up to ${limits.scheduleDaysAhead} day${limits.scheduleDaysAhead === 1 ? "" : "s"} ahead. Pick an earlier time or upgrade.`,
+            { plan, limit: limits.scheduleDaysAhead }
+        );
+    }
+    if (limits.scheduledPostsMax !== null) {
+        const waiting = await prisma.post.count({
+            where: { userId, status: "SCHEDULED", ...(postId ? { id: { not: postId } } : {}) },
+        });
+        if (waiting >= limits.scheduledPostsMax) {
+            throw planLimitError(
+                "scheduledPostsMax",
+                `Your ${plan} plan can have ${limits.scheduledPostsMax} scheduled posts waiting. Wait for one to publish or upgrade.`,
+                { plan, limit: limits.scheduledPostsMax }
+            );
+        }
+    }
+}
+
+/** Checks a requested schedule time against the hard limits; returns the problem, or null. */
+export function scheduleTimeProblem(scheduledFor: Date): string | null {
+    if (Number.isNaN(scheduledFor.getTime())) return "The schedule time isn't a valid date.";
+    if (scheduledFor.getTime() < Date.now() + 60 * 1000) {
+        return "Pick a time at least a minute from now, or post it now.";
+    }
+    if (scheduledFor.getTime() > Date.now() + MAX_SCHEDULE_DAYS * DAY_MS + SCHEDULE_GRACE_MS) {
+        return `Posts can be scheduled up to ${MAX_SCHEDULE_DAYS} days ahead.`;
+    }
+    return null;
+}

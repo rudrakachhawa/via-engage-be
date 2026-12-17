@@ -169,7 +169,7 @@ model Post {
   igMediaId   String?
   permalink   String?
   errorLog    String?
-  // Not used yet: for scheduled posts later.
+  // When a SCHEDULED post is due; null for posts published right away.
   scheduledFor DateTime?
   publishedAt  DateTime?
 
@@ -178,6 +178,8 @@ model Post {
 
   // Post list and monthly post count of a user.
   @@index([userId, createdAt])
+  // The scheduler's lookup of due posts.
+  @@index([status, scheduledFor])
 }
 
 enum PostType {
@@ -187,6 +189,8 @@ enum PostType {
 }
 
 enum PostStatus {
+  // Waiting for scheduledFor; the scheduler then moves it to PENDING.
+  SCHEDULED
   PENDING
   PROCESSING
   PUBLISHED

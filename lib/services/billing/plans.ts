@@ -12,6 +12,10 @@ export type PlanLimits = {
     convertToFollower: boolean;
     /** Posts published to Instagram from ezzzDM per month; null = unlimited. */
     postsPerMonth: number | null;
+    /** How many days ahead a post can be scheduled; 0 = no scheduling. */
+    scheduleDaysAhead: number;
+    /** Scheduled posts waiting at the same time; null = unlimited. */
+    scheduledPostsMax: number | null;
     /** Add a "Sent via ezzzDM" line to the first DM of a run. */
     branding: boolean;
     /** Price in INR per month, for display. */
@@ -21,6 +25,8 @@ export type PlanLimits = {
 export const PLANS: Record<PlanTier, PlanLimits> = {
     FREE: {
         postsPerMonth: 15,
+        scheduleDaysAhead: 2,
+        scheduledPostsMax: 3,
         runsPerMonth: 1000,
         igAccounts: 1,
         activeAutomations: 3,
@@ -30,6 +36,8 @@ export const PLANS: Record<PlanTier, PlanLimits> = {
     },
     PRO: {
         postsPerMonth: 150,
+        scheduleDaysAhead: 7,
+        scheduledPostsMax: 30,
         runsPerMonth: 25000,
         igAccounts: 1,
         activeAutomations: null,
@@ -39,6 +47,8 @@ export const PLANS: Record<PlanTier, PlanLimits> = {
     },
     GROWTH: {
         postsPerMonth: null,
+        scheduleDaysAhead: 7,
+        scheduledPostsMax: null,
         runsPerMonth: null,
         igAccounts: 3,
         activeAutomations: null,

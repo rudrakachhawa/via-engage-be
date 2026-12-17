@@ -2,7 +2,11 @@ import { Request, Response, NextFunction } from 'express';
 import type { Post, PostType } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BillingError, sendBillingError } from '../lib/services/billing/errors';
-import { assertCanPublishPost } from '../lib/services/billing/limits.service';
+import {
+    assertCanPublishPost,
+    assertCanSchedulePost,
+    scheduleTimeProblem,
+} from '../lib/services/billing/limits.service';
 import { publishPostJob } from '../queues/outbound.queue';
 import {
     deleteMediaFiles,
@@ -39,9 +43,19 @@ function toApi(post: Post) {
         permalink: post.permalink,
         error: post.errorLog,
         thumbnailUrl,
+        scheduledFor: post.scheduledFor,
         createdAt: post.createdAt,
         publishedAt: post.publishedAt,
     };
+}
+
+/**
+ * The time to schedule at, from `?scheduledFor=<ISO>` (sent in the query
+ * string so it is checked before the upload). Null: publish right away.
+ */
+function requestedSchedule(req: Request): Date | null {
+    const raw = req.query.scheduledFor;
+    return typeof raw === 'string' && raw ? new Date(raw) : null;
 }
 
 function tokenExpired(oauth: { expiresAt: Date | null }) {
@@ -92,7 +106,14 @@ export async function checkCanPost(req: Request, res: Response, next: NextFuncti
     try {
         const { instaOauth } = (req as any).user.igData;
         if (tokenExpired(instaOauth)) return res.status(400).json(TOKEN_EXPIRED);
-        await assertCanPublishPost((req as any).user.id);
+        const userId = (req as any).user.id;
+        const scheduledFor = requestedSchedule(req);
+        if (scheduledFor) {
+            const problem = scheduleTimeProblem(scheduledFor);
+            if (problem) return res.status(400).json({ error: problem });
+            await assertCanSchedulePost(userId, scheduledFor);
+        }
+        await assertCanPublishPost(userId);
         next();
     } catch (err) {
         if (err instanceof BillingError) return sendBillingError(res, err);
@@ -101,7 +122,8 @@ export async function checkCanPost(req: Request, res: Response, next: NextFuncti
     }
 }
 
-// POST /posts?igUserId=  (multipart: type, caption, shareToFeed, files[], thumbnail)
+// POST /posts?igUserId=&scheduledFor=  (multipart: type, caption, shareToFeed, files[], thumbnail)
+// Without scheduledFor the post is published right away.
 export async function createPost(req: Request, res: Response) {
     const uploaded = (req.files || {}) as Record<string, Express.Multer.File[]>;
     const files = uploaded.files || [];
@@ -114,6 +136,8 @@ export async function createPost(req: Request, res: Response) {
         const type = String(req.body?.type || '').toUpperCase() as PostType;
         const caption = String(req.body?.caption || '').trim();
         const shareToFeed = req.body?.shareToFeed !== 'false';
+        // Checked in checkCanPost before the upload.
+        const scheduledFor = requestedSchedule(req);
 
         const problem = !POST_TYPES.includes(type)
             ? 'Choose an image post, a carousel or a reel.'
@@ -144,8 +168,11 @@ export async function createPost(req: Request, res: Response) {
                 items,
                 thumbnailFile,
                 shareToFeed,
+                ...(scheduledFor ? { status: 'SCHEDULED' as const, scheduledFor } : {}),
             },
         });
+        // A scheduled post is queued by the scheduler when it is due.
+        if (scheduledFor) return res.status(201).json({ post: toApi(post) });
 
         try {
             publishPostJob(post.id);
@@ -260,6 +287,69 @@ export async function deletePost(req: Request, res: Response) {
         return res.json({ ok: true });
     } catch (err) {
         console.error('deletePost error:', err);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+}
+
+// PATCH /posts/:id { scheduledFor?, caption? }: change a post that is still scheduled.
+export async function updateScheduledPost(req: Request, res: Response) {
+    try {
+        const post = await findOwnPost(req);
+        if (!post) return res.status(404).json({ error: 'Post not found' });
+        if (post.status !== 'SCHEDULED') {
+            return res.status(409).json({ error: 'Only a scheduled post that hasn\'t started publishing can be changed.' });
+        }
+
+        const data: { scheduledFor?: Date; caption?: string | null } = {};
+        if (req.body?.scheduledFor !== undefined) {
+            const scheduledFor = new Date(String(req.body.scheduledFor));
+            const problem = scheduleTimeProblem(scheduledFor);
+            if (problem) return res.status(400).json({ error: problem });
+            await assertCanSchedulePost(post.userId, scheduledFor, post.id);
+            data.scheduledFor = scheduledFor;
+        }
+        if (req.body?.caption !== undefined) {
+            const caption = String(req.body.caption ?? '').trim();
+            const problem = captionProblem(caption);
+            if (problem) return res.status(400).json({ error: problem });
+            data.caption = caption || null;
+        }
+
+        // Only while still scheduled: the scheduler may have just claimed it.
+        const { count } = await prisma.post.updateMany({ where: { id: post.id, status: 'SCHEDULED' }, data });
+        if (count === 0) return res.status(409).json({ error: 'This post has just started publishing.' });
+        const updated = await prisma.post.findUniqueOrThrow({ where: { id: post.id } });
+        return res.json({ post: toApi(updated) });
+    } catch (err) {
+        if (err instanceof BillingError) return sendBillingError(res, err);
+        console.error('updateScheduledPost error:', err);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+}
+
+// POST /posts/:id/publish-now: publish a scheduled post right away.
+export async function publishScheduledNow(req: Request, res: Response) {
+    try {
+        const post = await findOwnPost(req);
+        if (!post) return res.status(404).json({ error: 'Post not found' });
+
+        const { count } = await prisma.post.updateMany({
+            where: { id: post.id, status: 'SCHEDULED' },
+            data: { status: 'PENDING', scheduledFor: new Date() },
+        });
+        if (count === 0) return res.status(409).json({ error: 'This post is no longer scheduled.' });
+
+        try {
+            publishPostJob(post.id);
+        } catch (err) {
+            // Queue down: back to scheduled, due now, so the scheduler sends it.
+            console.error('Could not queue post', post.id, err);
+            await prisma.post.update({ where: { id: post.id }, data: { status: 'SCHEDULED' } });
+        }
+        const updated = await prisma.post.findUniqueOrThrow({ where: { id: post.id } });
+        return res.json({ post: toApi(updated) });
+    } catch (err) {
+        console.error('publishScheduledNow error:', err);
         return res.status(500).json({ error: 'Internal server error' });
     }
 }
