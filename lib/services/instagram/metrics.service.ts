@@ -27,9 +27,22 @@ export type AccountMetrics = {
     automations: AutomationMetrics[];
 };
 
-/** Runs and followers gained for each of the given Instagram accounts and their automations. */
-export async function getAccountMetrics(userId: string, igUserIds: string[]): Promise<AccountMetrics[]> {
+export type MetricsRange = { from?: Date; to?: Date };
+
+/**
+ * Runs and followers gained for each of the given Instagram accounts and their
+ * automations: all time, or within `range` (runs by when the trigger arrived,
+ * gains by when the follow was confirmed). followersGainedLast30Days is always
+ * the last 30 days.
+ */
+export async function getAccountMetrics(
+    userId: string,
+    igUserIds: string[],
+    range: MetricsRange = {}
+): Promise<AccountMetrics[]> {
     if (igUserIds.length === 0) return [];
+    const ranged = Boolean(range.from || range.to);
+    const within = ranged ? { ...(range.from ? { gte: range.from } : {}), ...(range.to ? { lt: range.to } : {}) } : undefined;
 
     const [automations, runCounts, gainCounts, accountGains] = await Promise.all([
         prisma.automation.findMany({
@@ -43,16 +56,25 @@ export async function getAccountMetrics(userId: string, igUserIds: string[]): Pr
                 igUserId: { in: igUserIds },
                 triggerType: { in: [...RUN_TRIGGERS] },
                 status: "COMPLETED",
+                ...(within ? { createdAt: within } : {}),
             },
             _count: { _all: true },
         }),
         prisma.followerGain.groupBy({
             by: ["automationId"],
-            where: { igUserId: { in: igUserIds }, followedAt: { not: null } },
+            where: { igUserId: { in: igUserIds }, followedAt: within ?? { not: null } },
             _count: { _all: true },
         }),
         getFollowerGainStats(igUserIds),
     ]);
+    // With a range, account totals count the gains confirmed within it.
+    const rangedGains = within
+        ? await prisma.followerGain.groupBy({
+              by: ["igUserId"],
+              where: { igUserId: { in: igUserIds }, followedAt: within },
+              _count: { _all: true },
+          })
+        : [];
 
     const runsByAutomation = new Map(runCounts.map((row) => [row.automationId, row._count._all]));
     const gainsByAutomation = new Map(gainCounts.map((row) => [row.automationId, row._count._all]));
@@ -75,7 +97,9 @@ export async function getAccountMetrics(userId: string, igUserIds: string[]): Pr
             runs: own.reduce((sum, automation) => sum + automation.runs, 0),
             // Account totals come from the gains table itself, so followers gained
             // by automations that were since deleted still count.
-            followersGained: gains?.gained ?? 0,
+            followersGained: within
+                ? rangedGains.find((row) => row.igUserId === igUserId)?._count._all ?? 0
+                : gains?.gained ?? 0,
             followersGainedLast30Days: gains?.gainedLast30Days ?? 0,
             automations: own,
         };

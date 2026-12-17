@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import prisma from '../config/prisma';
+import { loadOwnedInstaAccount } from '../lib/services/instagram/account-access.service';
 
 const mediaMiddleware = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -9,21 +9,14 @@ const mediaMiddleware = async (req: Request, res: Response, next: NextFunction) 
       return res.status(400).json({ message: 'igUserId is required' });
     }
 
-    const [instaAccount, instaOauth] = await Promise.all([
-      prisma.instaAccount.findUnique({ where: { igUserId } }),
-      prisma.instaAccountOauth.findUnique({ where: { igUserId } }),
-    ]);
-
-    if (!instaAccount || !instaOauth) {
-      return res.status(404).json({ message: 'Instagram account not found' });
+    const result = await loadOwnedInstaAccount((req as any).user.id, String(igUserId));
+    if (!result.ok) {
+      return result.reason === 'forbidden'
+        ? res.status(403).json({ message: 'Forbidden' })
+        : res.status(404).json({ message: 'Instagram account not found' });
     }
 
-    // Optional: verify this igUserId belongs to the authenticated user
-    if (instaAccount.userId !== (req as any).user.id) {
-      return res.status(403).json({ message: 'Forbidden' });
-    }
-
-    (req as any).user.igData = { instaAccount, instaOauth };
+    (req as any).user.igData = result.igData;
 
     next();
   } catch (error) {

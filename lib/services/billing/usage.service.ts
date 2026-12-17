@@ -113,3 +113,16 @@ export async function getUsage(userId: string, plan?: UserPlan): Promise<Usage> 
         },
     };
 }
+
+/** The user's plan, its limits and this month's usage (GET /billing/me). */
+export async function getBillingSummary(userId: string) {
+    const plan = await getUserPlan(userId);
+    const usage = await getUsage(userId, plan);
+    return {
+        plan: plan.plan,
+        source: plan.source,
+        periodEnd: plan.periodEnd,
+        limits: plan.limits,
+        usage,
+    };
+}

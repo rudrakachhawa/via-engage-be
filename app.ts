@@ -15,6 +15,11 @@ import testRoutes from './routes/test.routes'
 import billingRouter from './routes/billing.route'
 import adminRouter from './routes/admin.route'
 import postRouter from './routes/post.route'
+import wellKnownRouter from './routes/well-known.route'
+import oauthRouter from './routes/oauth.route'
+import mcpRouter from './routes/mcp.route'
+import openCors, { isOpenCorsPath } from './middlewares/open-cors.middleware'
+import { startOAuthCleanupJob } from './lib/services/oauth/cleanup.service';
 import { startWorker } from './workers/outbound.worker';
 import { startTokenRefreshJob } from './lib/services/instagram/token.service';
 import { MEDIA_DIR, startMediaSweepJob } from './lib/services/publishing/media-storage';
@@ -23,16 +28,25 @@ import { startPostSchedulerJob } from './lib/services/publishing/scheduler.servi
 const app = express();
 
 
-startWorker().catch((err) => {
-  console.error("Failed to start worker", err);
-  process.exit(1);
-});
-// Instagram tokens last 60 days; this renews them before they expire.
-startTokenRefreshJob();
-// Deletes post media that no post needs any more.
-startMediaSweepJob();
-// Queues scheduled posts when they are due.
-startPostSchedulerJob();
+// BACKGROUND_JOBS=off runs the API alone: no queue consumers and no timers.
+// Local development shares RabbitMQ and Postgres with production, so a local
+// worker or scheduler would take production jobs.
+if (process.env.BACKGROUND_JOBS === 'off') {
+  console.log('BACKGROUND_JOBS=off: workers and background jobs are not started');
+} else {
+  startWorker().catch((err) => {
+    console.error("Failed to start worker", err);
+    process.exit(1);
+  });
+  // Instagram tokens last 60 days; this renews them before they expire.
+  startTokenRefreshJob();
+  // Deletes post media that no post needs any more.
+  startMediaSweepJob();
+  // Queues scheduled posts when they are due.
+  startPostSchedulerJob();
+  // Deletes expired OAuth requests, codes and tokens.
+  startOAuthCleanupJob();
+}
 // Built once at startup instead of on every request.
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3000",
@@ -42,10 +56,14 @@ const ALLOWED_ORIGINS = new Set([
   "https://ezzzdm.org"
 ]);
 
+// OAuth and MCP endpoints accept any origin; this answers their preflights
+// before the app's own CORS policy below.
+app.use(openCors);
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
-  if (origin && ALLOWED_ORIGINS.has(origin)) {
+  if (origin && ALLOWED_ORIGINS.has(origin) && !isOpenCorsPath(req.path)) {
     res.header("Access-Control-Allow-Origin", origin);
     res.header("Access-Control-Allow-Credentials", "true");
     res.header(
@@ -77,6 +95,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Post media, public: Instagram downloads it from here to publish a post.
 app.use('/uploads', express.static(MEDIA_DIR, { maxAge: '1h', index: false, dotfiles: 'deny' }));
 
+app.use('/.well-known', wellKnownRouter);
+app.use('/oauth', oauthRouter);
+app.use('/mcp', mcpRouter);
 app.use('/', indexRouter);
 app.use('/insta-oauth', instaOauthRouter);
 app.use('/user', userRouter);

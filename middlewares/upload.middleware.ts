@@ -2,19 +2,15 @@ import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { MEDIA_DIR, ensureMediaDir } from '../lib/services/publishing/media-storage';
+import {
+    MAX_FILES,
+    MAX_IMAGE_BYTES,
+    MAX_THUMBNAIL_BYTES,
+    MAX_VIDEO_BYTES,
+    MEDIA_EXTENSIONS,
+} from '../lib/services/posts/media-limits';
 
-// Instagram takes JPEG images only; the browser converts other formats first.
-const EXTENSIONS: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'video/mp4': 'mp4',
-    'video/quicktime': 'mov',
-};
-
-export const MAX_FILES = 10;
-// Cloudflare's free plan refuses request bodies over 100 MB.
-export const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_THUMBNAIL_BYTES = 512 * 1024;
+const EXTENSIONS = MEDIA_EXTENSIONS;
 
 const upload = multer({
     storage: multer.diskStorage({
@@ -52,4 +48,4 @@ export default function uploadPostMedia(req: Request, res: Response, next: NextF
     });
 }
 
-export { MAX_THUMBNAIL_BYTES };
+export { MAX_FILES, MAX_IMAGE_BYTES, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES };

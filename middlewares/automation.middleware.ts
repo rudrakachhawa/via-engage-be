@@ -1,5 +1,13 @@
 import { Request, Response, NextFunction } from 'express';
-import prisma from '../config/prisma';
+import { loadAutomationWithAccount } from '../lib/services/instagram/account-access.service';
+
+// Not mounted on any route. Kept with its original behavior, which doesn't
+// check that the automation belongs to the signed-in user.
+const NOT_FOUND_MESSAGES = {
+  not_found: 'Automation not found',
+  no_account: 'No instagram account linked with automation',
+  account_not_found: 'Instagram account not found',
+} as const;
 
 const automationMiddleware = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -9,29 +17,13 @@ const automationMiddleware = async (req: Request, res: Response, next: NextFunct
       return res.status(400).json({ message: 'automationId is required' });
     }
 
-    const automation = await prisma.automation.findUnique({
-      where: { id: automationId },
-    });
-
-    if (!automation) {
-      return res.status(404).json({ message: 'Automation not found' });
+    const result = await loadAutomationWithAccount(null, String(automationId));
+    if (!result.ok) {
+      return res.status(404).json({ message: NOT_FOUND_MESSAGES[result.reason] });
     }
 
-    if (!automation.igUserId) {
-      return res.status(404).json({ message: 'No instagram account linked with automation' });
-    }
-
-    const [instaAccount, instaOauth] = await Promise.all([
-      prisma.instaAccount.findUnique({ where: { igUserId: automation.igUserId } }),
-      prisma.instaAccountOauth.findUnique({ where: { igUserId: automation.igUserId } }),
-    ]);
-
-    if (!instaAccount || !instaOauth) {
-      return res.status(404).json({ message: 'Instagram account not found' });
-    }
-
-    (req as any).user.igData = { instaAccount, instaOauth };
-    (req as any).user.automation = automation;
+    (req as any).user.igData = result.igData;
+    (req as any).user.automation = result.automation;
 
     next();
   } catch (error) {

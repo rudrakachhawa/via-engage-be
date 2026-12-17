@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import { BillingError, sendBillingError } from "../lib/services/billing/errors";
-import { getUserPlan, PLANS, SOFT_BUFFER } from "../lib/services/billing/plans";
-import { getUsage } from "../lib/services/billing/usage.service";
+import { PLANS, SOFT_BUFFER } from "../lib/services/billing/plans";
+import { getBillingSummary } from "../lib/services/billing/usage.service";
 import { redeemCoupon } from "../lib/services/billing/coupon.service";
 
 /** Wraps a handler so BillingErrors become { error, code } responses. */
@@ -19,16 +19,7 @@ export const handle =
 
 // GET /billing/me: the user's plan, its limits and this month's usage.
 export const getMyBilling = handle("getMyBilling", async (req, res) => {
-    const userId = (req as any).user.id;
-    const plan = await getUserPlan(userId);
-    const usage = await getUsage(userId, plan);
-    res.json({
-        plan: plan.plan,
-        source: plan.source,
-        periodEnd: plan.periodEnd,
-        limits: plan.limits,
-        usage,
-    });
+    res.json(await getBillingSummary((req as any).user.id));
 });
 
 // GET /billing/plans: every plan's limits, for the pricing cards.
